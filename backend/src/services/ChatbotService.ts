@@ -566,6 +566,7 @@ export class ChatbotService {
             "FluxoId" = $2,
             "FluxoMensagemAtualId" = $3,
             "Finalizada" = false,
+            "EmAtendimentoHumano" = false,
             "DataInicio" = NOW(),
             "DataUltimaInteracao" = NOW(),
             "NomeContato" = COALESCE($4, "NomeContato")
@@ -772,7 +773,7 @@ export class ChatbotService {
       visitados.add(atualId);
 
       const noRes: any = await pool.query(`
-        SELECT fm."Id", fm."ProximaFluxoMensagemId", m."Conteudo", fm."Titulo"
+        SELECT fm."Id", fm."ProximaFluxoMensagemId", fm."EhInicio", m."Conteudo", fm."Titulo"
         FROM "FluxoMensagens" fm
         JOIN "Mensagens" m ON m."Id" = fm."MensagemId"
         WHERE fm."Id" = $1
@@ -780,11 +781,6 @@ export class ChatbotService {
 
       if (noRes.rowCount === 0) break;
       const no: any = noRes.rows[0];
-
-      // Verificação se este nó transfere para atendente humano ou pausa o fluxo
-      const ehAtendente = /atendente|humano|pausar|\[atendente\]|\[pausar\]|\{\{pausar\}\}|\{\{atendente\}\}/i.test(
-        (no.Titulo || '') + ' ' + (no.Conteudo || '')
-      );
 
       let msgLimpa = (no.Conteudo || '')
         .replace(/\[ATENDENTE\]|\[PAUSAR\]|\{\{pausar\}\}|\{\{atendente\}\}/gi, '')
@@ -795,18 +791,30 @@ export class ChatbotService {
       }
       resposta.noAtualId = no.Id;
 
+      // Menu: busca se este nó possui opções de resposta
+      const opRes = await pool.query('SELECT "PalavraChave" FROM "Respostas" WHERE "FluxoMensagemAtualId" = $1 ORDER BY "Id" ASC', [no.Id]);
+      const temOpcoes = ((opRes.rowCount ?? 0) > 0);
+
+      // Verificação se este nó transfere para atendente humano ou pausa o fluxo:
+      // 1. O bloco inicial (EhInicio) NUNCA pausa o fluxo para atendente
+      // 2. Um bloco com opções de menu (temOpcoes) NUNCA pausa o fluxo (ele aguarda a escolha do usuário)
+      // 3. Deve possuir tag explícita ([ATENDENTE], [PAUSAR]) ou título específico de atendente
+      const temTagAtendente = /\[atendente\]|\[pausar\]|\{\{pausar\}\}|\{\{atendente\}\}/i.test(no.Conteudo || '');
+      const tituloAtendente = /^(chamar\s+|falar\s+com\s+)?atendente(\s+humano)?$|^atendimento\s+humano$/i.test((no.Titulo || '').trim());
+      const ehAtendente = !no.EhInicio && !temOpcoes && (temTagAtendente || tituloAtendente);
+
       if (ehAtendente) {
         // Pausar o fluxo e passar para atendimento humano
         resposta.emAtendimentoHumano = true;
-        try {
-          await pool.query('UPDATE "Conversas" SET "EmAtendimentoHumano" = true, "DataUltimaInteracao" = NOW() WHERE "Id" = $1', [conversaId]);
-        } catch {}
+        if (conversaId) {
+          try {
+            await pool.query('UPDATE "Conversas" SET "EmAtendimentoHumano" = true, "DataUltimaInteracao" = NOW() WHERE "Id" = $1', [conversaId]);
+          } catch {}
+        }
         break; // Interrompe para não avançar mais nenhum nó
       }
 
-      // Menu
-      const opRes = await pool.query('SELECT "PalavraChave" FROM "Respostas" WHERE "FluxoMensagemAtualId" = $1 ORDER BY "Id" ASC', [no.Id]);
-      if ((opRes.rowCount ?? 0) > 0) {
+      if (temOpcoes) {
         resposta.opcoes = opRes.rows.map(r => r.PalavraChave);
         break; // Para no menu esperando resposta do usuário
       }

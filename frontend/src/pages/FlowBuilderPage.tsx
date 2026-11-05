@@ -118,12 +118,19 @@ export const FlowBuilderPage: React.FC = () => {
     }
   };
 
-  // Helper para identificar se o nó pausa para atendente
+  // Helper para identificar se o nó pausa para atendente humano
   const ehAtendente = useCallback((no: NoBuilder | null | undefined) => {
     if (!no) return false;
-    return /atendente|humano|pausar|\[atendente\]|\[pausar\]|\{\{pausar\}\}|\{\{atendente\}\}/i.test(
-      (no.titulo || '') + ' ' + (no.conteudo || '')
-    );
+    // O bloco inicial NUNCA pausa para atendente
+    if (no.ehInicio) return false;
+    // Se o bloco possui opções de menu configuradas, ele é um MENU (aguarda resposta do usuário), não um bloco de pausa
+    if (no.opcoes && no.opcoes.length > 0) return false;
+    // 1. Tag explícita no conteúdo: [ATENDENTE], [PAUSAR], {{pausar}}, {{atendente}}
+    const temTag = /\[atendente\]|\[pausar\]|\{\{pausar\}\}|\{\{atendente\}\}/i.test(no.conteudo || '');
+    if (temTag) return true;
+    // 2. Ou título específico do bloco explicitamente indicando que este é um passo de atendimento humano
+    const titulo = (no.titulo || '').trim();
+    return /^(chamar\s+|falar\s+com\s+)?atendente(\s+humano)?$|^atendimento\s+humano$/i.test(titulo);
   }, []);
 
   // Adicionar novo bloco
@@ -172,6 +179,14 @@ export const FlowBuilderPage: React.FC = () => {
   // Alternar se o bloco selecionado é de Atendente Humano (pausa o robô)
   const handleAlternarAtendente = async () => {
     if (!noSelecionado || !fluxo) return;
+    if (noSelecionado.ehInicio) {
+      toast('O bloco inicial não pode ser configurado como pausa para atendente.', 'info');
+      return;
+    }
+    if (noSelecionado.opcoes.length > 0) {
+      toast('Um bloco com menu de opções não pode ser configurado como pausa para atendente.', 'info');
+      return;
+    }
     const jaEh = ehAtendente(noSelecionado);
     let novoConteudo = editorConteudo;
     let novoTitulo = editorTitulo;
@@ -180,7 +195,7 @@ export const FlowBuilderPage: React.FC = () => {
       novoConteudo = novoConteudo
         .replace(/\[ATENDENTE\]|\[PAUSAR\]|\{\{pausar\}\}|\{\{atendente\}\}/gi, '')
         .trim();
-      if (/atendente|humano/i.test(novoTitulo)) {
+      if (/^(chamar\s+|falar\s+com\s+)?atendente/i.test(novoTitulo)) {
         novoTitulo = 'Mensagem';
       }
       toast('Pausa para atendente desativada neste bloco.', 'info');
@@ -588,8 +603,8 @@ export const FlowBuilderPage: React.FC = () => {
 
   // Estilo visual por tipo de nó
   const getEstiloDoTipo = (no: NoBuilder) => {
-    if (ehAtendente(no)) return { cor: 'text-amber-400', fundo: 'bg-amber-500/10', borda: 'border-amber-500/30', icone: Headphones, rotulo: 'Atendente' };
     if (no.ehInicio) return { cor: 'text-emerald-400', fundo: 'bg-emerald-500/10', borda: 'border-emerald-500/20', icone: Flag, rotulo: 'Início' };
+    if (ehAtendente(no)) return { cor: 'text-amber-400', fundo: 'bg-amber-500/10', borda: 'border-amber-500/30', icone: Headphones, rotulo: 'Atendente' };
     if (no.opcoes.length > 0) return { cor: 'text-amber-400', fundo: 'bg-amber-500/10', borda: 'border-amber-500/20', icone: ListTree, rotulo: 'Menu' };
     if (no.proximoId) return { cor: 'text-sky-400', fundo: 'bg-sky-500/10', borda: 'border-sky-500/20', icone: MessageSquare, rotulo: 'Mensagem' };
     return { cor: 'text-rose-400', fundo: 'bg-rose-500/10', borda: 'border-rose-500/20', icone: FlagOff, rotulo: 'Fim' };
@@ -1064,42 +1079,54 @@ export const FlowBuilderPage: React.FC = () => {
                 </div>
 
                 {/* Pausar fluxo para Atendente Humano */}
-                <div className={`p-3 rounded-xl border transition ${
-                  ehAtendente(noSelecionado)
-                    ? 'bg-amber-500/10 border-amber-500/30'
-                    : 'bg-[#161a22] border-white/5 hover:border-white/10'
-                }`}>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <div className="flex items-center gap-2">
-                      <Headphones className={`w-4 h-4 ${ehAtendente(noSelecionado) ? 'text-amber-400' : 'text-gray-400'}`} />
-                      <span className="text-xs font-semibold text-gray-200">
-                        Pausar para Atendente Humano
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleAlternarAtendente}
-                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                        ehAtendente(noSelecionado) ? 'bg-amber-500' : 'bg-white/20'
-                      }`}
-                      title={ehAtendente(noSelecionado) ? 'Desativar pausa para atendente' : 'Ativar pausa para atendente'}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                          ehAtendente(noSelecionado) ? 'translate-x-4' : 'translate-x-0'
+                {noSelecionado.ehInicio ? (
+                  <div className="p-3 rounded-xl border bg-emerald-500/5 border-emerald-500/20 text-[11px] text-emerald-400/90 flex items-center gap-2">
+                    <Flag className="w-4 h-4 shrink-0 text-emerald-400" />
+                    <span>Este é o <strong>bloco de início</strong> do fluxo. Ele envia a mensagem inicial de boas-vindas e não pausa para atendente.</span>
+                  </div>
+                ) : noSelecionado.opcoes.length > 0 ? (
+                  <div className="p-3 rounded-xl border bg-amber-500/5 border-amber-500/20 text-[11px] text-amber-300/90 flex items-center gap-2">
+                    <ListTree className="w-4 h-4 shrink-0 text-amber-400" />
+                    <span>Este bloco é um <strong>Menu de Opções</strong>. Para transferir para atendente, aponte uma das opções abaixo para um bloco específico de Atendente.</span>
+                  </div>
+                ) : (
+                  <div className={`p-3 rounded-xl border transition ${
+                    ehAtendente(noSelecionado)
+                      ? 'bg-amber-500/10 border-amber-500/30'
+                      : 'bg-[#161a22] border-white/5 hover:border-white/10'
+                  }`}>
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <div className="flex items-center gap-2">
+                        <Headphones className={`w-4 h-4 ${ehAtendente(noSelecionado) ? 'text-amber-400' : 'text-gray-400'}`} />
+                        <span className="text-xs font-semibold text-gray-200">
+                          Pausar para Atendente Humano
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleAlternarAtendente}
+                        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                          ehAtendente(noSelecionado) ? 'bg-amber-500' : 'bg-white/20'
                         }`}
-                      />
-                    </button>
+                        title={ehAtendente(noSelecionado) ? 'Desativar pausa para atendente' : 'Ativar pausa para atendente'}
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                            ehAtendente(noSelecionado) ? 'translate-x-4' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                    <p className="text-[10px] text-gray-400 leading-relaxed">
+                      {ehAtendente(noSelecionado)
+                        ? '✅ Quando a conversa chegar aqui, o robô envia o texto e para de responder até um atendente intervir no painel ou digitar #bot.'
+                        : 'Ative para que o robô pare de responder neste passo e passe a conversa para um atendente humano.'}
+                    </p>
+                    <div className="mt-2 text-[10px] text-gray-500 bg-black/25 px-2 py-1.5 rounded border border-white/5">
+                      💡 <span className="text-gray-300">Você também pode só escrever</span> <code className="text-amber-300 font-bold bg-amber-500/10 px-1 py-0.5 rounded">[ATENDENTE]</code> <span className="text-gray-300">no texto da mensagem.</span>
+                    </div>
                   </div>
-                  <p className="text-[10px] text-gray-400 leading-relaxed">
-                    {ehAtendente(noSelecionado)
-                      ? '✅ Quando a conversa chegar aqui, o robô envia o texto e para de responder até um atendente intervir no painel ou digitar #bot.'
-                      : 'Ative para que o robô pare de responder neste passo e passe a conversa para um atendente humano.'}
-                  </p>
-                  <div className="mt-2 text-[10px] text-gray-500 bg-black/25 px-2 py-1.5 rounded border border-white/5">
-                    💡 <span className="text-gray-300">Você também pode só escrever</span> <code className="text-amber-300 font-bold bg-amber-500/10 px-1 py-0.5 rounded">[ATENDENTE]</code> <span className="text-gray-300">no texto da mensagem.</span>
-                  </div>
-                </div>
+                )}
 
                 {/* Caminho sequencial (se não tiver opções de menu) */}
                 {noSelecionado.opcoes.length === 0 && (

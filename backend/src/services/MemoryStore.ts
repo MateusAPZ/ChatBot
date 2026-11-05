@@ -563,11 +563,14 @@ export class MemoryStore {
       if (!no) break;
 
       const texto = this.mensagens.get(no.mensagemId) || '';
+      const opcs = this.opcoes.filter(o => o.noId === no.id);
+      const temOpcoes = opcs.length > 0;
 
-      // Detecta se este bloco é configurado para pausar o robô para atendimento humano
-      const ehPausaAtendente =
-        (no.titulo && /atendente|humano|pausar|\[atendente\]|\[pausar\]/i.test(no.titulo)) ||
-        (texto && /\[atendente\]|\[pausar\]|\{\{pausar\}\}|\{\{atendente\}\}/i.test(texto));
+      // Detecta se este bloco é configurado para pausar o robô para atendimento humano:
+      // Não pausa se for início ou possuir opções de menu
+      const temTagAtendente = /\[atendente\]|\[pausar\]|\{\{pausar\}\}|\{\{atendente\}\}/i.test(texto);
+      const tituloAtendente = /^(chamar\s+|falar\s+com\s+)?atendente(\s+humano)?$|^atendimento\s+humano$/i.test((no.titulo || '').trim());
+      const ehPausaAtendente = !no.ehInicio && !temOpcoes && (temTagAtendente || tituloAtendente);
 
       if (texto) {
         let formatado = this.formatarVariaveis(texto, conv);
@@ -588,8 +591,7 @@ export class MemoryStore {
         break; // Pausa o fluxo neste bloco para o atendente humano responder
       }
 
-      const opcs = this.opcoes.filter(o => o.noId === no.id);
-      if (opcs.length > 0) {
+      if (temOpcoes) {
         opcoes = opcs.map(o => o.palavraChave);
         break; // Espera resposta
       }
