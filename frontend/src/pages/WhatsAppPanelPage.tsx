@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   BadgeCheck, Cloud, PlugZap, Send, Copy, Eye, X, Loader2, Smartphone, MonitorPlay,
   QrCode, RefreshCw, CheckCircle2, Headphones, Bot, Pause, AlertTriangle
@@ -47,6 +47,7 @@ export const WhatsAppPanelPage: React.FC = () => {
   } | null>(null);
 
   const { toast } = useToast();
+  const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const carregarPainel = async () => {
     try {
@@ -107,6 +108,43 @@ export const WhatsAppPanelPage: React.FC = () => {
     carregarPainel();
     carregarBaileysStatus();
   }, []);
+
+  // Atualização em tempo real das conversas recentes (a cada 4 segundos)
+  useEffect(() => {
+    const interval = setInterval(async () => {
+      try {
+        const data = await apiService.getWhatsAppPainel();
+        setPainel(data);
+      } catch {
+        // Silencioso em caso de instabilidade de rede temporária
+      }
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, []);
+
+  // Atualização em tempo real das mensagens no chat aberto (a cada 2.5 segundos)
+  useEffect(() => {
+    if (!modalAberto || !conversaAtivaId) return;
+
+    const interval = setInterval(async () => {
+      try {
+        const res = await apiService.getWhatsAppHistorico(conversaAtivaId);
+        setDadosHistorico(res);
+      } catch {
+        // Silencioso
+      }
+    }, 2500);
+
+    return () => clearInterval(interval);
+  }, [modalAberto, conversaAtivaId]);
+
+  // Rola suavemente para a última mensagem quando o histórico atualiza
+  useEffect(() => {
+    if (modalAberto && dadosHistorico?.mensagens && dadosHistorico.mensagens.length > 0) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [modalAberto, dadosHistorico?.mensagens?.length]);
 
   // Polling automático enquanto estiver gerando ou aguardando QR Code
   useEffect(() => {
@@ -877,6 +915,7 @@ export const WhatsAppPanelPage: React.FC = () => {
               ) : (
                 <p className="text-xs text-gray-600 text-center py-8">Sem mensagens registradas.</p>
               )}
+              <div ref={messagesEndRef} />
             </div>
 
             {/* BARRA DE RESPOSTA DO ATENDENTE */}
