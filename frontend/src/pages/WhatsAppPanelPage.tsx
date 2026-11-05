@@ -216,10 +216,11 @@ export const WhatsAppPanelPage: React.FC = () => {
         setDadosHistorico(atualizado);
         await carregarPainel();
       } else {
-        toast(`Erro no envio: ${res.erro || 'Falha ao entregar mensagem.'}`, 'erro');
+        toast(res.erro || 'Falha ao entregar mensagem no WhatsApp.', 'erro');
       }
-    } catch {
-      toast('Erro de comunicação ao enviar mensagem.', 'erro');
+    } catch (err: any) {
+      const msg = err?.response?.data?.erro || 'Erro de comunicação ao enviar mensagem.';
+      toast(msg, 'erro');
     } finally {
       setEnviandoMensagemAtendente(false);
     }

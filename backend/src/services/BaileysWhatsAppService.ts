@@ -2,6 +2,7 @@ import path from 'path';
 import fs from 'fs';
 import type { WASocket } from '@whiskeysockets/baileys';
 import { chatbotService } from './ChatbotService';
+import { pool, isDbConnected } from '../config/db';
 
 export type StatusConexaoWhatsApp =
   | 'desconectado'
@@ -83,12 +84,60 @@ export class BaileysWhatsAppService {
     };
   }
 
+  async restaurarSessaoDoBanco(): Promise<void> {
+    if (!isDbConnected) return;
+    try {
+      const res = await pool.query('SELECT "Key", "Value" FROM "BaileysAuth"');
+      if ((res.rowCount ?? 0) > 0) {
+        if (!fs.existsSync(this.authDir)) {
+          fs.mkdirSync(this.authDir, { recursive: true });
+        }
+        for (const row of res.rows) {
+          const filePath = path.join(this.authDir, row.Key);
+          fs.writeFileSync(filePath, row.Value, 'utf-8');
+        }
+        console.log(`💾 [WhatsApp Baileys] ${res.rowCount} arquivos de sessão restaurados do Supabase com sucesso.`);
+      }
+    } catch (err: any) {
+      console.warn('Aviso ao restaurar sessão Baileys do banco:', err.message);
+    }
+  }
+
+  async sincronizarPastaComBanco(): Promise<void> {
+    if (!isDbConnected || !fs.existsSync(this.authDir)) return;
+    try {
+      const arquivos = fs.readdirSync(this.authDir);
+      for (const arq of arquivos) {
+        if (arq.endsWith('.json')) {
+          const conteudo = fs.readFileSync(path.join(this.authDir, arq), 'utf-8');
+          await pool.query(
+            'INSERT INTO "BaileysAuth" ("Key", "Value", "UpdatedAt") VALUES ($1, $2, NOW()) ON CONFLICT ("Key") DO UPDATE SET "Value" = $2, "UpdatedAt" = NOW()',
+            [arq, conteudo]
+          );
+        }
+      }
+    } catch (err: any) {
+      console.warn('Aviso ao sincronizar pasta Baileys com banco:', err.message);
+    }
+  }
+
+  async limparSessaoNoBanco(): Promise<void> {
+    if (!isDbConnected) return;
+    try {
+      await pool.query('DELETE FROM "BaileysAuth"');
+      console.log('🧹 [WhatsApp Baileys] Sessão limpa do banco de dados.');
+    } catch (err: any) {
+      console.warn('Aviso ao limpar sessão no banco:', err.message);
+    }
+  }
+
   async autoConectarSeCredenciaisExistirem(): Promise<void> {
     if (process.env.VERCEL) return;
 
+    await this.restaurarSessaoDoBanco();
     const credsPath = path.join(this.authDir, 'creds.json');
     if (fs.existsSync(credsPath) && !this.estaConectado && !this.inicializando) {
-      console.log('🔄 [WhatsApp Baileys] Credenciais salvas encontradas em auth_baileys. Conectando automaticamente...');
+      console.log('🔄 [WhatsApp Baileys] Credenciais salvas encontradas. Conectando automaticamente...');
       try {
         await this.iniciarConexao();
       } catch (e: any) {
@@ -109,6 +158,9 @@ export class BaileysWhatsAppService {
     if (this.inicializando) {
       return this.obterStatus();
     }
+
+    // Restaura sessão salva no banco se ainda não existir no disco
+    await this.restaurarSessaoDoBanco();
 
     // Se houver um socket prévio, limpa os ouvintes e encerra com segurança
     if (this.socket) {
@@ -159,7 +211,10 @@ export class BaileysWhatsAppService {
         keepAliveIntervalMs: 30000
       });
 
-      this.socket.ev.on('creds.update', saveCreds);
+      this.socket.ev.on('creds.update', async () => {
+        await saveCreds();
+        await this.sincronizarPastaComBanco();
+      });
 
       this.socket.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
@@ -196,6 +251,7 @@ export class BaileysWhatsAppService {
           this.mensagemStatus = `Conectado com sucesso ao número ${this.numeroConectado}!`;
           this.inicializando = false;
           console.log(`✅ [WhatsApp Conectado] Sessão ativa no número ${this.numeroConectado}`);
+          await this.sincronizarPastaComBanco();
         }
 
         if (connection === 'close') {
@@ -211,6 +267,7 @@ export class BaileysWhatsAppService {
             this.numeroConectado = null;
             this.mensagemStatus = 'Aparelho desconectado pelo WhatsApp. Gere um novo QR Code.';
             this.limparPastaSessao();
+            await this.limparSessaoNoBanco();
           } else if (deveReconectar) {
             this.status = 'conectando';
             this.mensagemStatus = 'Tentando restabelecer conexão...';
@@ -324,6 +381,7 @@ export class BaileysWhatsAppService {
 
     if (limparSessao) {
       this.limparPastaSessao();
+      await this.limparSessaoNoBanco();
     }
 
     this.status = 'desconectado';
@@ -335,16 +393,41 @@ export class BaileysWhatsAppService {
 
   async enviarMensagem(telefone: string, texto: string): Promise<{ sucesso: boolean; erro?: string }> {
     if (!this.estaConectado || !this.socket) {
-      return { sucesso: false, erro: 'WhatsApp não está conectado via QR Code.' };
+      return { sucesso: false, erro: 'WhatsApp não está conectado via QR Code. Conecte no painel.' };
     }
 
-    const jid = telefone.includes('@') ? telefone : `${telefone.replace(/[^\d]/g, '')}@s.whatsapp.net`;
+    if (!telefone || !texto) {
+      return { sucesso: false, erro: 'Telefone ou mensagem vazia.' };
+    }
+
+    // 1. Se já é um JID completo (@s.whatsapp.net ou @lid)
+    if (telefone.includes('@')) {
+      try {
+        await this.socket.sendMessage(telefone, { text: texto });
+        return { sucesso: true };
+      } catch (err: any) {
+        console.error(`Falha ao enviar mensagem via Baileys para JID direto ${telefone}:`, err);
+        return { sucesso: false, erro: err.message };
+      }
+    }
+
+    const numLimpo = telefone.replace(/[^\d]/g, '');
+    const ehLid = numLimpo.length >= 14 && !numLimpo.startsWith('55');
+    const jidPrincipal = ehLid ? `${numLimpo}@lid` : `${numLimpo}@s.whatsapp.net`;
+    const jidAlternativo = ehLid ? `${numLimpo}@s.whatsapp.net` : `${numLimpo}@lid`;
+
     try {
-      await this.socket.sendMessage(jid, { text: texto });
+      await this.socket.sendMessage(jidPrincipal, { text: texto });
       return { sucesso: true };
-    } catch (err: any) {
-      console.error('Falha ao enviar mensagem via Baileys:', err);
-      return { sucesso: false, erro: err.message };
+    } catch (errPrincipal: any) {
+      console.warn(`Tentativa de envio para ${jidPrincipal} falhou, tentando alternativa ${jidAlternativo}:`, errPrincipal.message);
+      try {
+        await this.socket.sendMessage(jidAlternativo, { text: texto });
+        return { sucesso: true };
+      } catch (errAlt: any) {
+        console.error('Falha ao enviar mensagem via Baileys em ambos os formatos:', errAlt);
+        return { sucesso: false, erro: errPrincipal.message || errAlt.message };
+      }
     }
   }
 

@@ -232,7 +232,7 @@ export class WhatsAppController {
           memoryStore.registrarHistorico(conversaId, 'saida', texto);
         }
       } else {
-        const cRes = await pool.query('SELECT * FROM "Conversas" WHERE "Id" = $1', [conversaId]);
+        const cRes = await pool.query('SELECT *, "JidOriginal" as "jidOriginal" FROM "Conversas" WHERE "Id" = $1', [conversaId]);
         conv = cRes.rows[0];
         if (conv) {
           await pool.query('UPDATE "Conversas" SET "EmAtendimentoHumano" = true, "DataUltimaInteracao" = NOW() WHERE "Id" = $1', [conversaId]);
@@ -244,7 +244,16 @@ export class WhatsAppController {
         return res.status(404).json({ sucesso: false, erro: 'Conversa não encontrada.' });
       }
 
-      const destino = conv.jidOriginal || conv.telefone || conv.TelefoneUsuario;
+      // Se for conversa de teste do simulador/web, já foi gravada no histórico com sucesso
+      if (conv.Canal === 'web' || conv.canal === 'web') {
+        return res.json({
+          sucesso: true,
+          mensagem: texto,
+          emAtendimentoHumano: true
+        });
+      }
+
+      const destino = conv.jidOriginal || conv.JidOriginal || conv.TelefoneUsuario || conv.telefone;
       let envioOk = true;
       let erroEnvio: string | undefined;
 
@@ -258,6 +267,11 @@ export class WhatsAppController {
         const resEnvio = await service.enviarMensagem(destino, texto);
         envioOk = resEnvio.sucesso;
         erroEnvio = resEnvio.erro;
+      }
+
+      // Se o envio falhou porque não há conexão WhatsApp ativa
+      if (!envioOk && !baileysWhatsAppService.estaConectado && !metaWhatsAppService.estaConfigurado && !twilioWhatsAppService.estaConfigurado) {
+        erroEnvio = 'O WhatsApp não está conectado. Conecte pelo QR Code no topo do painel para enviar mensagens.';
       }
 
       return res.json({

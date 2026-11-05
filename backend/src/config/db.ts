@@ -32,11 +32,17 @@ export async function testConnection(): Promise<boolean> {
       const client = await pool.connect();
       const res = await client.query('SELECT NOW()');
 
-      // Garante que colunas essenciais existam no PostgreSQL / Supabase
+      // Garante que colunas e tabelas essenciais existam no PostgreSQL / Supabase
       try {
         await client.query(`
           ALTER TABLE "Conversas" ADD COLUMN IF NOT EXISTS "EmAtendimentoHumano" BOOLEAN NOT NULL DEFAULT false;
+          ALTER TABLE "Conversas" ADD COLUMN IF NOT EXISTS "JidOriginal" TEXT;
           ALTER TABLE "FluxoMensagens" ADD COLUMN IF NOT EXISTS "Titulo" TEXT NOT NULL DEFAULT '';
+          CREATE TABLE IF NOT EXISTS "BaileysAuth" (
+            "Key" TEXT PRIMARY KEY,
+            "Value" TEXT NOT NULL,
+            "UpdatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          );
         `);
       } catch (migErr: any) {
         console.warn('Aviso ao verificar colunas no banco:', migErr.message);

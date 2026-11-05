@@ -552,10 +552,10 @@ export class ChatbotService {
       if ((convRes.rowCount ?? 0) === 0) {
         const ins = await client.query(`
           INSERT INTO "Conversas" 
-            ("Protocolo", "TelefoneUsuario", "Canal", "FluxoId", "FluxoMensagemAtualId", "NomeContato", "Finalizada", "DataInicio", "DataUltimaInteracao")
-          VALUES ($1, $2, $3, $4, $5, $6, false, NOW(), NOW())
+            ("Protocolo", "TelefoneUsuario", "Canal", "FluxoId", "FluxoMensagemAtualId", "NomeContato", "Finalizada", "EmAtendimentoHumano", "JidOriginal", "DataInicio", "DataUltimaInteracao")
+          VALUES ($1, $2, $3, $4, $5, $6, false, false, $7, NOW(), NOW())
           RETURNING "Id"
-        `, [protocolo, tel, canal, fluxoId, noInicialId, nomeContato || null]);
+        `, [protocolo, tel, canal, fluxoId, noInicialId, nomeContato || null, jidOriginal || null]);
         conversaId = ins.rows[0].Id;
       } else {
         conversaId = convRes.rows[0].Id;
@@ -569,9 +569,10 @@ export class ChatbotService {
             "EmAtendimentoHumano" = false,
             "DataInicio" = NOW(),
             "DataUltimaInteracao" = NOW(),
-            "NomeContato" = COALESCE($4, "NomeContato")
-          WHERE "Id" = $5
-        `, [protocolo, fluxoId, noInicialId, nomeContato || null, conversaId]);
+            "NomeContato" = COALESCE($4, "NomeContato"),
+            "JidOriginal" = COALESCE($5, "JidOriginal")
+          WHERE "Id" = $6
+        `, [protocolo, fluxoId, noInicialId, nomeContato || null, jidOriginal || null, conversaId]);
       }
 
       await client.query('COMMIT');
@@ -653,7 +654,7 @@ export class ChatbotService {
         await this.registrarHistorico(conversa.Id, 'entrada', texto);
       }
 
-      const abertura = await this.iniciarConversa(tel, fluxoPadraoId, canal, nomeContato);
+      const abertura = await this.iniciarConversa(tel, fluxoPadraoId, canal, nomeContato, jidOriginal);
       if (!conversa) {
         const nova = await pool.query('SELECT "Id" FROM "Conversas" WHERE "TelefoneUsuario" = $1 AND "Canal" = $2', [tel, canal]);
         if ((nova.rowCount ?? 0) > 0) {
@@ -666,6 +667,9 @@ export class ChatbotService {
     const conversaId = conversa.Id;
     if (nomeContato && conversa.NomeContato !== nomeContato) {
       await pool.query('UPDATE "Conversas" SET "NomeContato" = $1 WHERE "Id" = $2', [nomeContato, conversaId]);
+    }
+    if (jidOriginal) {
+      await pool.query('UPDATE "Conversas" SET "JidOriginal" = COALESCE("JidOriginal", $1) WHERE "Id" = $2', [jidOriginal, conversaId]);
     }
 
     await this.registrarHistorico(conversaId, 'entrada', texto);
