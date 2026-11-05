@@ -772,7 +772,7 @@ export class ChatbotService {
       visitados.add(atualId);
 
       const noRes: any = await pool.query(`
-        SELECT fm."Id", fm."ProximaFluxoMensagemId", m."Conteudo", m."Titulo"
+        SELECT fm."Id", fm."ProximaFluxoMensagemId", m."Conteudo", fm."Titulo"
         FROM "FluxoMensagens" fm
         JOIN "Mensagens" m ON m."Id" = fm."MensagemId"
         WHERE fm."Id" = $1

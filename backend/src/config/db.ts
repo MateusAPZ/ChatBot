@@ -31,6 +31,17 @@ export async function testConnection(): Promise<boolean> {
     try {
       const client = await pool.connect();
       const res = await client.query('SELECT NOW()');
+
+      // Garante que colunas essenciais existam no PostgreSQL / Supabase
+      try {
+        await client.query(`
+          ALTER TABLE "Conversas" ADD COLUMN IF NOT EXISTS "EmAtendimentoHumano" BOOLEAN NOT NULL DEFAULT false;
+          ALTER TABLE "FluxoMensagens" ADD COLUMN IF NOT EXISTS "Titulo" TEXT NOT NULL DEFAULT '';
+        `);
+      } catch (migErr: any) {
+        console.warn('Aviso ao verificar colunas no banco:', migErr.message);
+      }
+
       client.release();
       isDbConnected = true;
       console.log('✅ Conexão com o PostgreSQL estabelecida com sucesso:', res.rows[0].now);

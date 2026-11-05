@@ -129,8 +129,9 @@ export const SimulatorPage: React.FC = () => {
 
       await exibirRespostasBot(res.mensagens);
       setOpcoes(res.finalizado ? [] : res.opcoes);
-    } catch {
-      toast('Erro de comunicação com o servidor.', 'erro');
+    } catch (err: any) {
+      const msg = err?.response?.data?.erro || err?.response?.data?.mensagens?.[0] || 'Erro de comunicação com o servidor.';
+      toast(msg, 'erro');
     }
   };
 
@@ -159,8 +160,9 @@ export const SimulatorPage: React.FC = () => {
 
       await exibirRespostasBot(res.mensagens);
       setOpcoes(res.finalizado ? [] : res.opcoes);
-    } catch {
-      toast('Erro ao enviar mensagem simulada.', 'erro');
+    } catch (err: any) {
+      const msg = err?.response?.data?.erro || err?.response?.data?.mensagens?.[0] || 'Erro ao enviar mensagem simulada.';
+      toast(msg, 'erro');
     }
   };
 
