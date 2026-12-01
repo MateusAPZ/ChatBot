@@ -37,8 +37,8 @@ api.interceptors.response.use(
 
 export const apiService = {
   // Fluxos
-  async getFluxos(): Promise<Fluxo[]> {
-    const res = await api.get('/fluxos');
+  async getFluxos(canal?: 'whatsapp' | 'site'): Promise<Fluxo[]> {
+    const res = await api.get('/fluxos', { params: canal ? { canal } : undefined });
     return res.data.fluxos;
   },
 
@@ -47,8 +47,13 @@ export const apiService = {
     return res.data.fluxo;
   },
 
-  async criarFluxo(nome: string): Promise<FluxoBuilderViewModel> {
-    const res = await api.post('/fluxos', { nome });
+  async criarFluxo(nome: string, canal: 'whatsapp' | 'site' = 'whatsapp'): Promise<FluxoBuilderViewModel> {
+    const res = await api.post('/fluxos', { nome, canal });
+    return res.data.fluxo;
+  },
+
+  async duplicarFluxo(id: number, canal?: 'whatsapp' | 'site', nome?: string): Promise<FluxoBuilderViewModel> {
+    const res = await api.post(`/fluxos/${id}/duplicar`, { canal, nome });
     return res.data.fluxo;
   },
 
@@ -154,9 +159,12 @@ export const apiService = {
     id?: number;
     protocolo: string;
     telefone: string;
+    sessionId?: string | null;
     contato: string | null;
+    nomeVisitante?: string | null;
+    canal?: string;
     emAtendimentoHumano?: boolean;
-    mensagens: { direcao: 'entrada' | 'saida'; conteudo: string; data: string }[];
+    mensagens: { direcao: 'entrada' | 'saida'; remetente?: 'bot' | 'visitante' | 'funcionario'; conteudo: string; data: string }[];
   }> {
     const res = await api.get(`/whatsapp/conversas/${conversaId}/historico`);
     return res.data;

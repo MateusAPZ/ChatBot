@@ -2,7 +2,7 @@ import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   ArrowLeft, GitBranch, LayoutGrid, Play, Smartphone, MessageSquare, ListTree,
-  Flag, FlagOff, Plus, Minus, Crosshair, X, Trash2, Loader2, Headphones, LogOut
+  Flag, FlagOff, Plus, Minus, Crosshair, X, Trash2, Loader2, Headphones, LogOut, Globe
 } from 'lucide-react';
 import { apiService } from '../api/client';
 import { FluxoBuilderViewModel, NoBuilder } from '../types';
@@ -640,6 +640,15 @@ export const FlowBuilderPage: React.FC = () => {
               className="bg-transparent text-sm font-semibold text-white w-full max-w-xs truncate border border-transparent hover:border-white/10 focus:border-emerald-500/50 rounded px-2 py-0.5 focus:outline-none transition"
             />
             <div className="px-2 flex items-center gap-2 text-[11px] text-gray-500">
+              <span className={`inline-flex items-center gap-1 text-[10px] font-bold uppercase px-1.5 py-0.2 rounded border ${
+                fluxo.canal === 'site'
+                  ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                  : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+              }`}>
+                {fluxo.canal === 'site' ? <Globe className="w-2.5 h-2.5" /> : <Smartphone className="w-2.5 h-2.5" />}
+                {fluxo.canal === 'site' ? 'Site' : 'WhatsApp'}
+              </span>
+              <span>·</span>
               <span>{fluxo.nos.length} {fluxo.nos.length === 1 ? 'passo' : 'passos'}</span>
               <span>·</span>
               <span className={salvandoStatus === 'salvando' ? 'text-amber-400/80' : 'text-gray-600'}>
@@ -652,7 +661,8 @@ export const FlowBuilderPage: React.FC = () => {
         <div className="flex items-center gap-2 shrink-0">
           {fluxo.ehPadrao ? (
             <span className="hidden md:inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider px-2.5 py-1.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/20">
-              <Smartphone className="w-3 h-3" /> Publicado no WhatsApp
+              {fluxo.canal === 'site' ? <Globe className="w-3 h-3" /> : <Smartphone className="w-3 h-3" />}
+              {fluxo.canal === 'site' ? 'Publicado no Site' : 'Publicado no WhatsApp'}
             </span>
           ) : (
             <button
@@ -660,7 +670,8 @@ export const FlowBuilderPage: React.FC = () => {
               onClick={handleDefinirPadrao}
               className="hidden md:inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md border border-white/10 hover:bg-white/5 text-gray-300 transition"
             >
-              <Smartphone className="w-3.5 h-3.5" /> Publicar no WhatsApp
+              {fluxo.canal === 'site' ? <Globe className="w-3.5 h-3.5" /> : <Smartphone className="w-3.5 h-3.5" />}
+              {fluxo.canal === 'site' ? 'Publicar no Site' : 'Publicar no WhatsApp'}
             </button>
           )}
 

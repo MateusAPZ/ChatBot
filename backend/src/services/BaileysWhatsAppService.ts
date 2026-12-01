@@ -325,8 +325,8 @@ export class BaileysWhatsAppService {
             telefoneMunicipe = msg.key.participant.split('@')[0];
           }
 
-          const nomeContato = msg.pushName || 'Munícipe';
-          console.log(`📩 [WhatsApp Recebido] De: ${telefoneMunicipe} (${nomeContato}) [JID: ${remoteJid}] - Mensagem: "${texto}"`);
+          const nomeContato = msg.pushName || undefined;
+          console.log(`📩 [WhatsApp Recebido] De: ${telefoneMunicipe} (${nomeContato || telefoneMunicipe}) [JID: ${remoteJid}] - Mensagem: "${texto}"`);
 
           try {
             // Processa através do motor de fluxos visual

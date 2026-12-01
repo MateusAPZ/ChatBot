@@ -1,6 +1,9 @@
+export type CanalTipo = 'whatsapp' | 'site';
+
 export interface Fluxo {
   id: number;
   nome: string;
+  canal: CanalTipo;
   status: boolean;
   dataCriacao: string;
   ehPadrao: boolean;
@@ -28,6 +31,7 @@ export interface NoBuilder {
 export interface FluxoBuilderViewModel {
   id: number;
   nome: string;
+  canal: CanalTipo;
   status: boolean;
   ehPadrao: boolean;
   nos: NoBuilder[];
@@ -41,16 +45,22 @@ export interface RespostaBot {
   protocolo?: string;
   finalizado?: boolean;
   entradaInvalida?: boolean;
+  aguardandoNome?: boolean;
+  nomeVisitante?: string | null;
+  canal?: string;
 }
 
 export interface ConversaResumo {
   id: number;
   protocolo: string;
   telefone: string;
+  sessionId?: string | null;
   nomeContato: string | null;
+  nomeVisitante?: string | null;
   canal: string;
   fluxoNome: string;
   passoAtual: string;
+  ultimaMensagem?: string | null;
   finalizada: boolean;
   emAtendimentoHumano?: boolean;
   totalMensagens: number;
@@ -59,6 +69,7 @@ export interface ConversaResumo {
 
 export interface MensagemHistorico {
   direcao: 'entrada' | 'saida';
+  remetente?: 'bot' | 'visitante' | 'funcionario';
   conteudo: string;
   data: string;
 }

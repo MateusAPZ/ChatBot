@@ -38,27 +38,31 @@ export class WhatsAppController {
       const ehLocalhost = urlWebhook.includes('localhost') || urlWebhook.includes('127.0.0.1');
 
       // Métricas e estatísticas
-      const totalConvRes = await pool.query('SELECT COUNT(*) as c FROM "Conversas" WHERE "Canal" = $1', ['whatsapp']);
+      const totalConvRes = await pool.query('SELECT COUNT(*) as c FROM "Conversas"');
       const totalConversas = parseInt(totalConvRes.rows[0].c, 10);
 
-      const ativasRes = await pool.query('SELECT COUNT(*) as c FROM "Conversas" WHERE "Canal" = $1 AND "Finalizada" = false', ['whatsapp']);
+      const ativasRes = await pool.query('SELECT COUNT(*) as c FROM "Conversas" WHERE "Finalizada" = false');
       const conversasAtivas = parseInt(ativasRes.rows[0].c, 10);
 
       const msgCountRes = await pool.query('SELECT COUNT(*) as c FROM "HistoricoMensagens"');
       const mensagensTrocadas = parseInt(msgCountRes.rows[0].c, 10);
 
-      // Conversas recentes
+      // Conversas recentes (ordenadas da mais recente para a mais antiga, com nome, canal e última mensagem)
       const convListRes = await pool.query(`
         SELECT 
           c."Id" as id,
           c."Protocolo" as protocolo,
-          c."TelefoneUsuario" as telefone,
+          COALESCE(c."TelefoneUsuario", '') as telefone,
+          c."SessionId" as "sessionId",
           c."NomeContato" as "nomeContato",
-          c."Canal" as canal,
+          c."NomeVisitante" as "nomeVisitante",
+          COALESCE(c."Canal", 'whatsapp') as canal,
           COALESCE(f."Nome", '—') as "fluxoNome",
           COALESCE(m."Conteudo", '—') as "passoAtual",
           c."Finalizada" as finalizada,
+          COALESCE(c."EmAtendimentoHumano", false) as "emAtendimentoHumano",
           COALESCE(h.total, 0) as "totalMensagens",
+          ult."Conteudo" as "ultimaMensagem",
           c."DataUltimaInteracao" as "dataUltimaInteracao"
         FROM "Conversas" c
         LEFT JOIN "Fluxos" f ON f."Id" = c."FluxoId"
@@ -69,12 +73,19 @@ export class WhatsAppController {
           FROM "HistoricoMensagens" 
           GROUP BY "ConversaId"
         ) h ON h."ConversaId" = c."Id"
+        LEFT JOIN LATERAL (
+          SELECT hm."Conteudo"
+          FROM "HistoricoMensagens" hm
+          WHERE hm."ConversaId" = c."Id"
+          ORDER BY hm."Id" DESC
+          LIMIT 1
+        ) ult ON true
         ORDER BY c."DataUltimaInteracao" DESC
-        LIMIT 25
+        LIMIT 40
       `);
 
-      const fluxosRes = await pool.query('SELECT "Id" as id, "Nome" as nome, "Status" as status, "EhPadrao" as "ehPadrao" FROM "Fluxos" ORDER BY "Nome" ASC');
-      const fluxoPadrao = fluxosRes.rows.find(f => f.ehPadrao) || null;
+      const fluxosRes = await pool.query('SELECT "Id" as id, "Nome" as nome, COALESCE("Canal", \'whatsapp\') as canal, "Status" as status, "EhPadrao" as "ehPadrao" FROM "Fluxos" ORDER BY "Nome" ASC');
+      const fluxoPadrao = fluxosRes.rows.find(f => f.canal === 'whatsapp' && f.ehPadrao) || fluxosRes.rows.find(f => f.ehPadrao) || null;
 
       const contaOriginal = usaMeta ? config.whatsapp.meta.phoneNumberId : config.whatsapp.twilio.accountSid;
 
@@ -137,14 +148,17 @@ export class WhatsAppController {
         return res.json({ sucesso: true, ...hist });
       }
 
-      const convRes = await pool.query('SELECT "Protocolo" as protocolo, "TelefoneUsuario" as telefone, "NomeContato" as contato, COALESCE("EmAtendimentoHumano", false) as "emAtendimentoHumano" FROM "Conversas" WHERE "Id" = $1', [conversaId]);
+      const convRes = await pool.query(
+        'SELECT "Protocolo" as protocolo, COALESCE("TelefoneUsuario", \'\') as telefone, "SessionId" as "sessionId", "NomeContato" as contato, "NomeVisitante" as "nomeVisitante", COALESCE("Canal", \'whatsapp\') as canal, COALESCE("EmAtendimentoHumano", false) as "emAtendimentoHumano" FROM "Conversas" WHERE "Id" = $1',
+        [conversaId]
+      );
       if (convRes.rowCount === 0) {
         return res.status(404).json({ sucesso: false, erro: 'Conversa não encontrada.' });
       }
 
       const c = convRes.rows[0];
       const histRes = await pool.query(
-        'SELECT "Direcao" as direcao, "Conteudo" as conteudo, "DataEnvio" as data FROM "HistoricoMensagens" WHERE "ConversaId" = $1 ORDER BY "Id" ASC',
+        'SELECT "Direcao" as direcao, COALESCE("Remetente", CASE WHEN "Direcao" = \'entrada\' THEN \'visitante\' ELSE \'bot\' END) as remetente, "Conteudo" as conteudo, "DataEnvio" as data FROM "HistoricoMensagens" WHERE "ConversaId" = $1 ORDER BY "Id" ASC',
         [conversaId]
       );
 
@@ -153,6 +167,7 @@ export class WhatsAppController {
         const dataStr = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
         return {
           direcao: m.direcao,
+          remetente: m.remetente,
           conteudo: m.conteudo,
           data: dataStr
         };
@@ -160,9 +175,13 @@ export class WhatsAppController {
 
       return res.json({
         sucesso: true,
+        id: conversaId,
         protocolo: c.protocolo,
         telefone: c.telefone,
-        contato: c.contato,
+        sessionId: c.sessionId,
+        contato: c.nomeVisitante || c.contato,
+        nomeVisitante: c.nomeVisitante,
+        canal: c.canal,
         emAtendimentoHumano: c.emAtendimentoHumano,
         mensagens: msgs
       });
@@ -193,14 +212,23 @@ export class WhatsAppController {
         return res.status(404).json({ sucesso: false, erro: 'Conversa não encontrada.' });
       }
 
-      // Se o atendente religou o robô e avisarCidadao não for falso, envia aviso pelo WhatsApp
+      // Se o atendente religou o robô e avisarCidadao não for falso, envia aviso
       if (!emAtendimentoHumano && avisarCidadao !== false) {
         const msgAviso = '🤖 *Atendimento Humano Finalizado*\n\nO assistente virtual do PET-Saúde de Piraí foi reativado. Como podemos te ajudar? Digite *menu* a qualquer momento para ver as opções.';
-        const destino = conv.jidOriginal || conv.telefone || conv.TelefoneUsuario;
-        if (baileysWhatsAppService.estaConectado) {
-          await baileysWhatsAppService.enviarMensagem(destino, msgAviso);
+        const canalConv = (conv.Canal || conv.canal || 'whatsapp').toLowerCase();
+        if (canalConv === 'site' || canalConv === 'web' || canalConv === 'simulador') {
+          if (!isDbConnected) {
+            memoryStore.registrarHistorico(conversaId, 'saida', msgAviso, undefined, 'bot');
+          } else {
+            await chatbotService.registrarHistorico(conversaId, 'saida', msgAviso, undefined, 'bot');
+          }
+        } else {
+          const destino = conv.jidOriginal || conv.JidOriginal || conv.telefone || conv.TelefoneUsuario;
+          if (baileysWhatsAppService.estaConectado) {
+            await baileysWhatsAppService.enviarMensagem(destino, msgAviso);
+          }
+          await chatbotService.registrarMensagemAtendente(destino, msgAviso);
         }
-        await chatbotService.registrarMensagemAtendente(destino, msgAviso);
       }
 
       return res.json({
@@ -229,14 +257,15 @@ export class WhatsAppController {
         conv = memoryStore.obterConversa(conversaId);
         if (conv) {
           conv.emAtendimentoHumano = true; // Garante que o robô continue pausado enquanto o atendente conversa
-          memoryStore.registrarHistorico(conversaId, 'saida', texto);
+          conv.dataUltimaInteracao = new Date().toISOString();
+          memoryStore.registrarHistorico(conversaId, 'saida', texto, undefined, 'funcionario');
         }
       } else {
         const cRes = await pool.query('SELECT *, "JidOriginal" as "jidOriginal" FROM "Conversas" WHERE "Id" = $1', [conversaId]);
         conv = cRes.rows[0];
         if (conv) {
           await pool.query('UPDATE "Conversas" SET "EmAtendimentoHumano" = true, "DataUltimaInteracao" = NOW() WHERE "Id" = $1', [conversaId]);
-          await chatbotService.registrarHistorico(conversaId, 'saida', texto);
+          await chatbotService.registrarHistorico(conversaId, 'saida', texto, undefined, 'funcionario');
         }
       }
 
@@ -244,8 +273,9 @@ export class WhatsAppController {
         return res.status(404).json({ sucesso: false, erro: 'Conversa não encontrada.' });
       }
 
-      // Se for conversa de teste do simulador/web, já foi gravada no histórico com sucesso
-      if (conv.Canal === 'web' || conv.canal === 'web') {
+      // Se for conversa do site, web ou simulador, já foi gravada no histórico para o widget exibir
+      const canalConv = (conv.Canal || conv.canal || 'whatsapp').toLowerCase();
+      if (canalConv === 'site' || canalConv === 'web' || canalConv === 'simulador') {
         return res.json({
           sucesso: true,
           mensagem: texto,

@@ -14,6 +14,7 @@ export class SimuladorController {
         .map(f => ({
           id: f.id,
           nome: f.nome,
+          canal: f.canal,
           ehPadrao: f.ehPadrao,
           status: f.status
         }))

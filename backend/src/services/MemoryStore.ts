@@ -1,19 +1,49 @@
-import { Fluxo, FluxoBuilderViewModel, NoBuilder, RespostaBot, ConversaResumo, HistoricoItem } from '../types';
+import { CanalTipo, Fluxo, FluxoBuilderViewModel, NoBuilder, RespostaBot, ConversaResumo, HistoricoItem } from '../types';
 import { esusService, DadosCidadao } from './EsusService';
 import { verificarCorrespondenciaFuzzy, normalizarEntradaMunicipe } from '../utils/ptBrSpellCorrector';
 
-let nextId = 100;
+let nextId = 200;
+
+const COMANDOS_BLOQUEADOS_NOME = ['menu', 'reiniciar', 'recomecar', 'recomeçar', 'inicio', 'início', 'voltar', 'sair', 'encerrar', 'finalizar'];
+
+function validarNomeMem(entrada?: string | null): { valido: boolean; nomeLimpo: string } {
+  const limpo = (entrada || '').trim().replace(/\s+/g, ' ');
+  const lower = limpo.toLowerCase();
+  if (!limpo || limpo.length < 2 || COMANDOS_BLOQUEADOS_NOME.includes(lower)) {
+    return { valido: false, nomeLimpo: '' };
+  }
+  if (!/^[A-Za-zÀ-ÖØ-öø-ÿ\s]+$/.test(limpo) || limpo.replace(/\s+/g, '').length < 2) {
+    return { valido: false, nomeLimpo: '' };
+  }
+  return { valido: true, nomeLimpo: limpo };
+}
 
 export class MemoryStore {
-  fluxos: { id: number; nome: string; status: boolean; dataCriacao: string; ehPadrao: boolean }[] = [
+  fluxos: { id: number; nome: string; canal: CanalTipo; status: boolean; dataCriacao: string; ehPadrao: boolean }[] = [
     {
       id: 1,
       nome: 'PET-Saúde Piraí · Atendimento & Pesquisa SUS',
+      canal: 'whatsapp',
       status: true,
       dataCriacao: new Date().toISOString(),
       ehPadrao: true
     }
   ];
+
+  constructor() {
+    // Duplica o fluxo padrão do WhatsApp para criar o fluxo independente do Site (ID separado)
+    setTimeout(() => {
+      if (!this.fluxos.some(f => f.canal === 'site')) {
+        const wa = this.fluxos.find(f => f.canal === 'whatsapp');
+        if (wa) {
+          const copia = this.duplicarFluxo(wa.id, `${wa.nome} - Site`, 'site');
+          if (copia) {
+            this.definirPadrao(copia.id);
+          }
+        }
+      }
+    }, 0);
+  }
 
   cidadaosPorTelefone = new Map<string, DadosCidadao>();
 
@@ -118,11 +148,15 @@ export class MemoryStore {
     id: number;
     protocolo: string;
     telefone: string;
+    sessionId?: string | null;
     jidOriginal?: string;
     canal: string;
     fluxoId: number | null;
     fluxoMensagemAtualId: number | null;
     nomeContato: string | null;
+    nomeVisitante?: string | null;
+    aguardandoNome?: boolean;
+    variaveisSessao?: Record<string, string>;
     finalizada: boolean;
     emAtendimentoHumano: boolean;
     dataInicio: string;
@@ -133,13 +167,17 @@ export class MemoryStore {
     id: number;
     conversaId: number;
     direcao: 'entrada' | 'saida';
+    remetente?: 'bot' | 'visitante' | 'funcionario';
     conteudo: string;
     data: string;
   }[] = [];
 
   // Metodos de Fluxos
-  listarFluxos(): Fluxo[] {
-    return this.fluxos.map(f => {
+  listarFluxos(canalFiltro?: string): Fluxo[] {
+    const base = (canalFiltro === 'whatsapp' || canalFiltro === 'site')
+      ? this.fluxos.filter(f => f.canal === canalFiltro)
+      : this.fluxos;
+    return base.map(f => {
       const totalPassos = this.nos.filter(n => n.fluxoId === f.id).length;
       const totalConversas = this.conversas.filter(c => c.fluxoId === f.id).length;
       return {
@@ -181,17 +219,19 @@ export class MemoryStore {
     return {
       id: f.id,
       nome: f.nome,
+      canal: f.canal,
       status: f.status,
       ehPadrao: f.ehPadrao,
       nos: nosDoFluxo
     };
   }
 
-  criarFluxo(nome: string): FluxoBuilderViewModel {
+  criarFluxo(nome: string, canal: CanalTipo = 'whatsapp'): FluxoBuilderViewModel {
     const id = ++nextId;
     const novoFluxo = {
       id,
       nome: nome.trim(),
+      canal,
       status: true,
       dataCriacao: new Date().toISOString(),
       ehPadrao: false
@@ -216,6 +256,75 @@ export class MemoryStore {
     return this.obterFluxo(id)!;
   }
 
+  duplicarFluxo(fluxoOrigemId: number, novoNome?: string, canalDestino?: CanalTipo): FluxoBuilderViewModel | null {
+    const origem = this.fluxos.find(f => f.id === fluxoOrigemId);
+    if (!origem) return null;
+
+    const canalFinal: CanalTipo = canalDestino || (origem.canal === 'whatsapp' ? 'site' : 'whatsapp');
+    const nomeFinal = (novoNome && novoNome.trim()) ? novoNome.trim() : `${origem.nome} - ${canalFinal === 'site' ? 'Site' : 'WhatsApp'}`;
+
+    const novoFluxoId = ++nextId;
+    this.fluxos.push({
+      id: novoFluxoId,
+      nome: nomeFinal,
+      canal: canalFinal,
+      status: true,
+      dataCriacao: new Date().toISOString(),
+      ehPadrao: false
+    });
+
+    const nosOrigem = this.nos.filter(n => n.fluxoId === fluxoOrigemId);
+    const mapaNos = new Map<number, number>();
+
+    for (const no of nosOrigem) {
+      const novoMsgId = ++nextId;
+      this.mensagens.set(novoMsgId, this.mensagens.get(no.mensagemId) || '');
+      const novoNoId = ++nextId;
+      this.nos.push({
+        id: novoNoId,
+        fluxoId: novoFluxoId,
+        mensagemId: novoMsgId,
+        titulo: no.titulo,
+        ehInicio: no.ehInicio,
+        posX: no.posX,
+        posY: no.posY,
+        proximoId: null
+      });
+      mapaNos.set(no.id, novoNoId);
+    }
+
+    for (const no of nosOrigem) {
+      const novoNo = this.nos.find(n => n.id === mapaNos.get(no.id));
+      if (novoNo && no.proximoId && mapaNos.has(no.proximoId)) {
+        novoNo.proximoId = mapaNos.get(no.proximoId)!;
+      }
+      const opsOrigem = this.opcoes.filter(o => o.noId === no.id);
+      for (const op of opsOrigem) {
+        const novoAtual = mapaNos.get(no.id);
+        const novoDest = mapaNos.get(op.destinoId);
+        if (novoAtual && novoDest) {
+          this.opcoes.push({
+            id: ++nextId,
+            noId: novoAtual,
+            palavraChave: op.palavraChave,
+            destinoId: novoDest
+          });
+        }
+      }
+    }
+
+    return this.obterFluxo(novoFluxoId);
+  }
+
+  obterFluxoPadraoPorCanal(canal: CanalTipo): number | null {
+    const padrao = this.fluxos.find(f => f.canal === canal && f.ehPadrao && f.status);
+    if (padrao) return padrao.id;
+    const primeiroAtivo = this.fluxos.find(f => f.canal === canal && f.status);
+    if (primeiroAtivo) return primeiroAtivo.id;
+    const qualquer = this.fluxos.find(f => f.canal === canal);
+    return qualquer ? qualquer.id : null;
+  }
+
   renomearFluxo(id: number, nome: string): boolean {
     const f = this.fluxos.find(x => x.id === id);
     if (!f) return false;
@@ -232,11 +341,11 @@ export class MemoryStore {
   }
 
   definirPadrao(id: number): boolean {
-    this.fluxos.forEach(x => {
-      if (x.id !== id) x.ehPadrao = false;
-    });
     const f = this.fluxos.find(x => x.id === id);
     if (!f) return false;
+    this.fluxos.forEach(x => {
+      if (x.id !== id && x.canal === f.canal) x.ehPadrao = false;
+    });
     f.ehPadrao = true;
     f.status = true;
     return true;
@@ -348,7 +457,10 @@ export class MemoryStore {
   }
 
   // Conversas & Execução
-  iniciarConversa(telefone: string, fluxoId: number, canal: string, nomeContato?: string, jidOriginal?: string): RespostaBot {
+  iniciarConversa(telefoneOuSessao: string, fluxoId: number, canal: string, nomeContato?: string, jidOriginal?: string): RespostaBot {
+    const canalNorm = (canal || 'whatsapp').trim().toLowerCase();
+    const isSite = canalNorm === 'site';
+
     const noInicial = this.nos.find(n => n.fluxoId === fluxoId && n.ehInicio) || this.nos.find(n => n.fluxoId === fluxoId);
     if (!noInicial) {
       return { sucesso: false, mensagens: ['Este fluxo não possui passos cadastrados.'], opcoes: [] };
@@ -356,17 +468,31 @@ export class MemoryStore {
 
     const protocolo = `${new Date().toISOString().slice(2, 10).replace(/-/g, '')}${Math.floor(1000 + Math.random() * 9000)}`;
 
-    let conv = this.conversas.find(c => (c.telefone === telefone || (jidOriginal && c.jidOriginal === jidOriginal)) && c.canal === canal);
+    let conv = isSite
+      ? this.conversas.find(c => c.sessionId === telefoneOuSessao && c.canal === 'site')
+      : this.conversas.find(c => (c.telefone === telefoneOuSessao || (jidOriginal && c.jidOriginal === jidOriginal)) && c.canal === canalNorm);
+
+    const valNome = isSite ? validarNomeMem(nomeContato) : { valido: false, nomeLimpo: '' };
+    let nomeVisitanteFinal: string | null = valNome.valido ? valNome.nomeLimpo : null;
+    if (isSite && !nomeVisitanteFinal && conv?.nomeVisitante && validarNomeMem(conv.nomeVisitante).valido) {
+      nomeVisitanteFinal = conv.nomeVisitante;
+    }
+    const aguardandoNome = isSite && !nomeVisitanteFinal;
+
     if (!conv) {
       conv = {
         id: ++nextId,
         protocolo,
-        telefone,
-        jidOriginal: jidOriginal || telefone,
-        canal,
+        telefone: isSite ? '' : telefoneOuSessao,
+        sessionId: isSite ? telefoneOuSessao : null,
+        jidOriginal: isSite ? undefined : (jidOriginal || telefoneOuSessao),
+        canal: canalNorm,
         fluxoId,
         fluxoMensagemAtualId: noInicial.id,
-        nomeContato: nomeContato || null,
+        nomeContato: isSite ? nomeVisitanteFinal : (nomeContato || null),
+        nomeVisitante: isSite ? nomeVisitanteFinal : null,
+        aguardandoNome,
+        variaveisSessao: nomeVisitanteFinal ? { nome: nomeVisitanteFinal } : {},
         finalizada: false,
         emAtendimentoHumano: false,
         dataInicio: new Date().toISOString(),
@@ -379,62 +505,140 @@ export class MemoryStore {
       conv.fluxoMensagemAtualId = noInicial.id;
       conv.finalizada = false;
       conv.emAtendimentoHumano = false;
-      if (jidOriginal) conv.jidOriginal = jidOriginal;
-      if (nomeContato) conv.nomeContato = nomeContato;
+      conv.aguardandoNome = aguardandoNome;
+      if (!isSite && jidOriginal) conv.jidOriginal = jidOriginal;
+      if (isSite && nomeVisitanteFinal) {
+        conv.nomeVisitante = nomeVisitanteFinal;
+        conv.nomeContato = nomeVisitanteFinal;
+        conv.variaveisSessao = { ...(conv.variaveisSessao || {}), nome: nomeVisitanteFinal };
+      } else if (!isSite && nomeContato) {
+        conv.nomeContato = nomeContato;
+      }
       conv.dataUltimaInteracao = new Date().toISOString();
     }
 
-    return this.percorrerPassos(conv, noInicial.id);
+    if (isSite && aguardandoNome) {
+      const pergunta = 'Olá! Para começar, como posso te chamar?';
+      this.registrarHistorico(conv.id, 'saida', '', [pergunta], 'bot');
+      return {
+        sucesso: true,
+        protocolo,
+        noAtualId: noInicial.id,
+        mensagens: [pergunta],
+        opcoes: [],
+        finalizado: false,
+        aguardandoNome: true,
+        nomeVisitante: null,
+        canal: 'site',
+        conversaId: conv.id
+      };
+    }
+
+    const resp = this.percorrerPassos(conv, noInicial.id);
+    resp.aguardandoNome = false;
+    resp.nomeVisitante = nomeVisitanteFinal;
+    resp.canal = canalNorm;
+    resp.conversaId = conv.id;
+    this.registrarHistorico(conv.id, 'saida', '', resp.mensagens, 'bot');
+    return resp;
   }
 
-  async processarMensagem(telefone: string, texto: string, canal: string, nomeContato?: string, jidOriginal?: string): Promise<RespostaBot> {
+  async processarMensagem(telefoneOuSessao: string, texto: string, canal: string, nomeContato?: string, jidOriginal?: string): Promise<RespostaBot> {
+    const canalNorm = (canal || 'whatsapp').trim().toLowerCase();
+    const isSite = canalNorm === 'site';
     const entrada = (texto || '').trim().toLowerCase();
-    let conv = this.conversas.find(c => (c.telefone === telefone || (jidOriginal && c.jidOriginal === jidOriginal)) && c.canal === canal);
+    let conv = isSite
+      ? this.conversas.find(c => c.sessionId === telefoneOuSessao && c.canal === 'site')
+      : this.conversas.find(c => (c.telefone === telefoneOuSessao || (jidOriginal && c.jidOriginal === jidOriginal)) && c.canal === canalNorm);
 
     // Se já estiver em atendimento humano com atendente:
     if (conv && conv.emAtendimentoHumano) {
-      // Se for comando explícito de reativação pelo próprio munícipe
       if (['#bot', '#reativar', '/bot', 'bot', 'ligar bot', 'reiniciar', 'menu', 'inicio'].includes(entrada)) {
         conv.emAtendimentoHumano = false;
-        this.registrarHistorico(conv.id, 'entrada', texto);
-        const volta = this.iniciarConversa(telefone, conv.fluxoId || 1, canal, nomeContato, jidOriginal);
+        this.registrarHistorico(conv.id, 'entrada', texto, undefined, 'visitante');
+        const volta = this.iniciarConversa(telefoneOuSessao, conv.fluxoId || 1, canalNorm, isSite ? (conv.nomeVisitante || nomeContato) : nomeContato, jidOriginal);
         volta.mensagens = [
           '🤖 *Assistente Virtual Reativado!*\n\nO bot voltou a responder automaticamente. Digite uma das opções abaixo:',
           ...volta.mensagens
         ];
-        this.registrarHistorico(conv.id, 'saida', '', volta.mensagens);
+        this.registrarHistorico(conv.id, 'saida', '', volta.mensagens, 'bot');
         return volta;
       }
 
-      // Modo Atendente Humano ativo: ROBÔ FICA EM SILÊNCIO ABSOLUTO!
-      // Apenas armazena no histórico para o atendente ler e responder no painel ou WhatsApp.
-      this.registrarHistorico(conv.id, 'entrada', texto);
+      this.registrarHistorico(conv.id, 'entrada', texto, undefined, 'visitante');
       conv.dataUltimaInteracao = new Date().toISOString();
       return {
         sucesso: true,
-        mensagens: [], // Nenhuma mensagem automática enviada
+        mensagens: [],
         opcoes: [],
         emAtendimentoHumano: true,
-        protocolo: conv.protocolo
+        protocolo: conv.protocolo,
+        canal: canalNorm,
+        conversaId: conv.id,
+        nomeVisitante: conv.nomeVisitante || conv.nomeContato || null
       };
     }
 
     if (!conv || conv.finalizada || !conv.fluxoMensagemAtualId) {
-      const padrao = this.fluxos.find(f => f.ehPadrao && f.status) || this.fluxos[0];
-      if (!padrao) {
-        return { sucesso: false, mensagens: ['Nenhum fluxo padrão ativo.'], opcoes: [] };
+      const canalDoFluxo: CanalTipo = isSite ? 'site' : 'whatsapp';
+      const padraoId = this.obterFluxoPadraoPorCanal(canalDoFluxo);
+      if (!padraoId) {
+        return { sucesso: false, mensagens: [`Nenhum fluxo padrão ativo para o canal ${canalDoFluxo}.`], opcoes: [] };
       }
-      return this.iniciarConversa(telefone, padrao.id, canal, nomeContato, jidOriginal);
+      return this.iniciarConversa(telefoneOuSessao, padraoId, canalNorm, nomeContato, jidOriginal);
     }
 
-    if (nomeContato && !conv.nomeContato) {
+    if (!isSite && nomeContato && !conv.nomeContato) {
       conv.nomeContato = nomeContato;
     }
-    if (jidOriginal && !conv.jidOriginal) {
+    if (!isSite && jidOriginal && !conv.jidOriginal) {
       conv.jidOriginal = jidOriginal;
     }
 
-    this.registrarHistorico(conv.id, 'entrada', texto);
+    this.registrarHistorico(conv.id, 'entrada', texto, undefined, 'visitante');
+
+    // ETAPA 0 DO SITE: Coleta e validação obrigatória do nome
+    if (isSite && (conv.aguardandoNome || !conv.nomeVisitante)) {
+      const validacao = validarNomeMem(texto);
+      if (!validacao.valido) {
+        const pedir = 'Pode me dizer só seu primeiro nome?';
+        conv.aguardandoNome = true;
+        conv.dataUltimaInteracao = new Date().toISOString();
+        this.registrarHistorico(conv.id, 'saida', '', [pedir], 'bot');
+        return {
+          sucesso: true,
+          entradaInvalida: true,
+          aguardandoNome: true,
+          nomeVisitante: null,
+          canal: 'site',
+          conversaId: conv.id,
+          protocolo: conv.protocolo,
+          noAtualId: conv.fluxoMensagemAtualId,
+          mensagens: [pedir],
+          opcoes: []
+        };
+      }
+
+      const nomeSalvo = validacao.nomeLimpo;
+      conv.nomeVisitante = nomeSalvo;
+      conv.nomeContato = nomeSalvo;
+      conv.aguardandoNome = false;
+      conv.variaveisSessao = { ...(conv.variaveisSessao || {}), nome: nomeSalvo };
+      conv.dataUltimaInteracao = new Date().toISOString();
+
+      const noInicial = this.nos.find(n => n.fluxoId === conv!.fluxoId && n.ehInicio) || this.nos.find(n => n.fluxoId === conv!.fluxoId);
+      const respMenu = noInicial
+        ? this.percorrerPassos(conv, noInicial.id)
+        : { sucesso: true, mensagens: [], opcoes: [], finalizado: false };
+
+      respMenu.mensagens = [`Prazer, ${nomeSalvo}! Como posso te ajudar?`, ...respMenu.mensagens];
+      respMenu.aguardandoNome = false;
+      respMenu.nomeVisitante = nomeSalvo;
+      respMenu.canal = 'site';
+      respMenu.conversaId = conv.id;
+      this.registrarHistorico(conv.id, 'saida', '', respMenu.mensagens, 'bot');
+      return respMenu;
+    }
 
     // Comandos globais
     if (['sair', 'encerrar', 'finalizar'].includes(entrada)) {
@@ -444,19 +648,22 @@ export class MemoryStore {
         sucesso: true,
         finalizado: true,
         protocolo: conv.protocolo,
+        canal: canalNorm,
+        conversaId: conv.id,
+        nomeVisitante: conv.nomeVisitante || conv.nomeContato || null,
         mensagens: ['Atendimento encerrado. Se precisar, mande uma nova mensagem que começamos de novo! 👋'],
         opcoes: []
       };
-      this.registrarHistorico(conv.id, 'saida', '', despedida.mensagens);
+      this.registrarHistorico(conv.id, 'saida', '', despedida.mensagens, 'bot');
       return despedida;
     }
 
     if (['menu', 'reiniciar', 'inicio', 'voltar'].includes(entrada) && conv.fluxoId) {
-      return this.iniciarConversa(telefone, conv.fluxoId, canal, nomeContato, jidOriginal);
+      return this.iniciarConversa(telefoneOuSessao, conv.fluxoId, canalNorm, isSite ? (conv.nomeVisitante || nomeContato) : nomeContato, jidOriginal);
     }
 
     // Resolver próximo
-    const noAtual = this.nos.find(n => n.id === conv.fluxoMensagemAtualId);
+    const noAtual = this.nos.find(n => n.id === conv!.fluxoMensagemAtualId);
     if (!noAtual) {
       return { sucesso: false, mensagens: ['Não foi possível encontrar o passo atual.'], opcoes: [] };
     }
@@ -469,11 +676,9 @@ export class MemoryStore {
     } else {
       const entradaCorrigida = normalizarEntradaMunicipe(texto);
 
-      // 1. Busca exata e substring
       let match = opcoesDoNo.find(o => o.palavraChave === entrada || o.palavraChave === entradaCorrigida) ||
                   opcoesDoNo.find(o => o.palavraChave.length > 2 && (entrada.includes(o.palavraChave) || entradaCorrigida.includes(o.palavraChave)));
 
-      // 2. Se não encontrou, busca com tolerância ortográfica PT-BR (Fuzzy / Levenshtein)
       if (!match) {
         match = opcoesDoNo.find(o => verificarCorrespondenciaFuzzy(texto, o.palavraChave));
       }
@@ -481,24 +686,17 @@ export class MemoryStore {
       if (match) destId = match.destinoId;
     }
 
-    // Gatilho direto para atendente com tolerância ortográfica
-    if (
-      verificarCorrespondenciaFuzzy(texto, 'atendente') ||
-      verificarCorrespondenciaFuzzy(texto, 'humano') ||
-      verificarCorrespondenciaFuzzy(texto, 'suporte')
-    ) {
-      const opAtendente = opcoesDoNo.find(o => /atendente|humano/i.test(o.palavraChave));
-      destId = opAtendente ? opAtendente.destinoId : 8;
-    }
-
-    // Verificação inteligente de CPF para e-SUS PEC Piraí
-    const cpfDetectado = esusService.extrairCPF(texto);
-    if (cpfDetectado) {
-      const dados = await esusService.consultarCidadao(cpfDetectado);
-      if (dados) {
-        this.cidadaosPorTelefone.set(telefone, dados);
-        conv.nomeContato = dados.nomeCompleto;
-        destId = 7;
+    // No site, não interceptar CPF automaticamente
+    if (!isSite) {
+      const cpfDetectado = esusService.extrairCPF(texto);
+      if (cpfDetectado) {
+        const dados = await esusService.consultarCidadao(cpfDetectado);
+        if (dados) {
+          this.cidadaosPorTelefone.set(telefoneOuSessao, dados);
+          conv.nomeContato = dados.nomeCompleto;
+          const noEsus = this.nos.find(n => n.fluxoId === conv!.fluxoId && /ficha e-sus/i.test(n.titulo));
+          if (noEsus) destId = noEsus.id;
+        }
       }
     }
 
@@ -509,34 +707,36 @@ export class MemoryStore {
         entradaInvalida: true,
         protocolo: conv.protocolo,
         noAtualId: noAtual.id,
+        canal: canalNorm,
+        conversaId: conv.id,
+        nomeVisitante: conv.nomeVisitante || conv.nomeContato || null,
         opcoes: chaves,
         mensagens: [
           chaves.length > 0
             ? `Não entendi 🤔 Responda com uma das opções: ${chaves.join(', ')}.`
-            : 'Não entendi. Digite *menu* para voltar ao início ou *5* para atendente.'
+            : 'Não entendi. Digite *menu* para voltar ao início.'
         ]
       };
-      this.registrarHistorico(conv.id, 'saida', '', invalida.mensagens);
+      this.registrarHistorico(conv.id, 'saida', '', invalida.mensagens, 'bot');
       return invalida;
-    }
-
-    // Se o destino é o nó de Atendente Humano (nó 8), ativa a pausa automática do robô!
-    if (destId === 8) {
-      conv.emAtendimentoHumano = true;
     }
 
     conv.fluxoMensagemAtualId = destId;
     conv.dataUltimaInteracao = new Date().toISOString();
     const resposta = this.percorrerPassos(conv, destId);
-    this.registrarHistorico(conv.id, 'saida', '', resposta.mensagens);
+    resposta.canal = canalNorm;
+    resposta.conversaId = conv.id;
+    resposta.nomeVisitante = conv.nomeVisitante || conv.nomeContato || null;
+    this.registrarHistorico(conv.id, 'saida', '', resposta.mensagens, 'bot');
     return resposta;
   }
 
   private formatarVariaveis(texto: string, conv: any): string {
     const cid = this.cidadaosPorTelefone.get(conv.telefone);
+    const nomeVar = conv.variaveisSessao?.nome || conv.nomeVisitante || cid?.nome || 'Munícipe';
     return texto
-      .replace(/{{nome}}/g, cid?.nome || 'Munícipe')
-      .replace(/{{nomeCompleto}}/g, cid?.nomeCompleto || 'Munícipe')
+      .replace(/{{nome}}/g, nomeVar)
+      .replace(/{{nomeCompleto}}/g, conv.nomeVisitante || cid?.nomeCompleto || 'Munícipe')
       .replace(/{{cpf}}/g, cid?.cpf || '—')
       .replace(/{{cns}}/g, cid?.cns || '—')
       .replace(/{{usf}}/g, cid?.usf || 'sua Unidade de Saúde (USF)')
@@ -618,13 +818,21 @@ export class MemoryStore {
     };
   }
 
-  registrarHistorico(conversaId: number, direcao: 'entrada' | 'saida', conteudo: string, lote?: string[]) {
+  registrarHistorico(
+    conversaId: number,
+    direcao: 'entrada' | 'saida',
+    conteudo: string,
+    lote?: string[],
+    remetente?: 'bot' | 'visitante' | 'funcionario'
+  ) {
+    const remFinal = remetente || (direcao === 'entrada' ? 'visitante' : 'bot');
     if (lote && lote.length > 0) {
       for (const item of lote) {
         this.historico.push({
           id: ++nextId,
           conversaId,
           direcao,
+          remetente: remetente || 'bot',
           conteudo: item,
           data: new Date().toISOString()
         });
@@ -637,6 +845,7 @@ export class MemoryStore {
         id: ++nextId,
         conversaId,
         direcao,
+        remetente: remFinal,
         conteudo,
         data: new Date().toISOString()
       });
@@ -644,21 +853,29 @@ export class MemoryStore {
   }
 
   obterPainelWhatsApp(porta: number) {
-    const conversasResumo: ConversaResumo[] = this.conversas.map(c => {
+    const ordenadas = [...this.conversas].sort(
+      (a, b) => new Date(b.dataUltimaInteracao).getTime() - new Date(a.dataUltimaInteracao).getTime()
+    );
+    const conversasResumo: ConversaResumo[] = ordenadas.map(c => {
       const fluxo = this.fluxos.find(f => f.id === c.fluxoId);
       const no = this.nos.find(n => n.id === c.fluxoMensagemAtualId);
       const msg = no ? this.mensagens.get(no.mensagemId) || '—' : '—';
+      const msgsConv = this.historico.filter(h => h.conversaId === c.id);
+      const ultimaMsg = msgsConv.length > 0 ? msgsConv[msgsConv.length - 1].conteudo : null;
       return {
         id: c.id,
         protocolo: c.protocolo,
         telefone: c.telefone,
+        sessionId: c.sessionId || null,
         nomeContato: c.nomeContato,
+        nomeVisitante: c.nomeVisitante || null,
         canal: c.canal,
         fluxoNome: fluxo ? fluxo.nome : '—',
         passoAtual: msg,
+        ultimaMensagem: ultimaMsg,
         finalizada: c.finalizada,
         emAtendimentoHumano: c.emAtendimentoHumano || false,
-        totalMensagens: this.historico.filter(h => h.conversaId === c.id).length,
+        totalMensagens: msgsConv.length,
         dataUltimaInteracao: c.dataUltimaInteracao
       };
     });
@@ -676,9 +893,9 @@ export class MemoryStore {
       ehLocalhost: true,
       portaLocal: String(porta),
       fluxos: this.listarFluxos(),
-      fluxoPadrao: this.fluxos.find(f => f.ehPadrao) || null,
-      totalConversas: this.conversas.filter(c => c.canal === 'whatsapp').length,
-      conversasAtivas: this.conversas.filter(c => c.canal === 'whatsapp' && !c.finalizada).length,
+      fluxoPadrao: this.fluxos.find(f => f.canal === 'whatsapp' && f.ehPadrao) || this.fluxos.find(f => f.ehPadrao) || null,
+      totalConversas: this.conversas.length,
+      conversasAtivas: this.conversas.filter(c => !c.finalizada).length,
       mensagensTrocadas: this.historico.length,
       conversas: conversasResumo
     };
@@ -694,6 +911,7 @@ export class MemoryStore {
         const dataStr = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
         return {
           direcao: m.direcao,
+          remetente: m.remetente || (m.direcao === 'entrada' ? 'visitante' : 'bot'),
           conteudo: m.conteudo,
           data: dataStr
         };
@@ -702,11 +920,37 @@ export class MemoryStore {
       id: c.id,
       protocolo: c.protocolo,
       telefone: c.telefone,
+      sessionId: c.sessionId || null,
       jidOriginal: c.jidOriginal,
-      contato: c.nomeContato,
+      contato: c.nomeVisitante || c.nomeContato,
+      nomeVisitante: c.nomeVisitante || null,
       canal: c.canal,
       emAtendimentoHumano: c.emAtendimentoHumano || false,
       finalizada: c.finalizada,
+      mensagens: msgs
+    };
+  }
+
+  obterHistoricoPorSessaoSite(sessionId: string) {
+    const c = this.conversas.find(x => x.sessionId === sessionId && x.canal === 'site');
+    if (!c) return null;
+    const msgs = this.historico
+      .filter(h => h.conversaId === c.id)
+      .map(m => {
+        const d = new Date(m.data);
+        return {
+          id: m.id,
+          direcao: m.direcao,
+          remetente: m.remetente || (m.direcao === 'entrada' ? 'visitante' : 'bot'),
+          conteudo: m.conteudo,
+          data: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+        };
+      });
+    return {
+      conversaId: c.id,
+      nomeVisitante: c.nomeVisitante || c.nomeContato || null,
+      emAtendimentoHumano: c.emAtendimentoHumano || false,
+      aguardandoNome: c.aguardandoNome || false,
       mensagens: msgs
     };
   }

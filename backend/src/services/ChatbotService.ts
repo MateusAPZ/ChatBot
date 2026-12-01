@@ -1,11 +1,31 @@
 import { pool, isDbConnected } from '../config/db';
-import { Fluxo, FluxoBuilderViewModel, NoBuilder, RespostaBot } from '../types';
+import { CanalTipo, Fluxo, FluxoBuilderViewModel, NoBuilder, RespostaBot } from '../types';
 import { memoryStore } from './MemoryStore';
 import { verificarCorrespondenciaFuzzy, normalizarEntradaMunicipe } from '../utils/ptBrSpellCorrector';
 
 const LIMITE_MENSAGENS_POR_PASSO = 10;
 const COMANDOS_REINICIO = ['menu', 'reiniciar', 'recomecar', 'recomeçar', 'inicio', 'início', 'voltar'];
 const COMANDOS_SAIDA = ['sair', 'encerrar', 'finalizar'];
+
+export function normalizarCanal(canal?: string | null): CanalTipo {
+  return (canal || '').trim().toLowerCase() === 'site' ? 'site' : 'whatsapp';
+}
+
+export function validarNomeVisitante(entrada?: string | null): { valido: boolean; nomeLimpo: string } {
+  const limpo = (entrada || '').trim().replace(/\s+/g, ' ');
+  const lower = limpo.toLowerCase();
+  if (!limpo || limpo.length < 2 || COMANDOS_REINICIO.includes(lower) || COMANDOS_SAIDA.includes(lower)) {
+    return { valido: false, nomeLimpo: '' };
+  }
+  if (!/^[A-Za-zÀ-ÖØ-öø-ÿ\s]+$/.test(limpo)) {
+    return { valido: false, nomeLimpo: '' };
+  }
+  const apenasLetras = limpo.replace(/\s+/g, '');
+  if (apenasLetras.length < 2) {
+    return { valido: false, nomeLimpo: '' };
+  }
+  return { valido: true, nomeLimpo: limpo };
+}
 
 function normalizar(texto?: string | null): string {
   return (texto || '').trim().toLowerCase();
@@ -25,15 +45,23 @@ export class ChatbotService {
   // Fluxos
   // -------------------------------------------------------------
 
-  async listarFluxos(): Promise<Fluxo[]> {
+  async listarFluxos(canalFiltro?: string): Promise<Fluxo[]> {
     if (!isDbConnected) {
-      return memoryStore.listarFluxos();
+      return memoryStore.listarFluxos(canalFiltro);
+    }
+
+    const params: any[] = [];
+    let whereClause = '';
+    if (canalFiltro === 'whatsapp' || canalFiltro === 'site') {
+      whereClause = 'WHERE COALESCE(f."Canal", \'whatsapp\') = $1';
+      params.push(canalFiltro);
     }
 
     const query = `
       SELECT 
         f."Id" as id,
         f."Nome" as nome,
+        COALESCE(f."Canal", 'whatsapp') as canal,
         f."Status" as status,
         f."DataCriacao" as "dataCriacao",
         f."EhPadrao" as "ehPadrao",
@@ -51,11 +79,13 @@ export class ChatbotService {
         WHERE "FluxoId" IS NOT NULL
         GROUP BY "FluxoId"
       ) c ON c."FluxoId" = f."Id"
+      ${whereClause}
       ORDER BY f."EhPadrao" DESC, f."Id" DESC;
     `;
-    const res = await pool.query(query);
+    const res = await pool.query(query, params);
     return res.rows.map(r => ({
       ...r,
+      canal: normalizarCanal(r.canal),
       totalPassos: parseInt(r.totalPassos, 10),
       totalConversas: parseInt(r.totalConversas, 10)
     }));
@@ -65,7 +95,10 @@ export class ChatbotService {
     if (!isDbConnected) {
       return memoryStore.obterFluxo(id);
     }
-    const fRes = await pool.query('SELECT "Id" as id, "Nome" as nome, "Status" as status, "EhPadrao" as "ehPadrao" FROM "Fluxos" WHERE "Id" = $1', [id]);
+    const fRes = await pool.query(
+      'SELECT "Id" as id, "Nome" as nome, COALESCE("Canal", \'whatsapp\') as canal, "Status" as status, "EhPadrao" as "ehPadrao" FROM "Fluxos" WHERE "Id" = $1',
+      [id]
+    );
     if (fRes.rowCount === 0) return null;
     const fluxo = fRes.rows[0];
 
@@ -120,22 +153,24 @@ export class ChatbotService {
     return {
       id: fluxo.id,
       nome: fluxo.nome,
+      canal: normalizarCanal(fluxo.canal),
       status: fluxo.status,
       ehPadrao: fluxo.ehPadrao,
       nos
     };
   }
 
-  async criarFluxo(nome: string): Promise<FluxoBuilderViewModel> {
+  async criarFluxo(nome: string, canal: CanalTipo = 'whatsapp'): Promise<FluxoBuilderViewModel> {
+    const canalNormalizado = normalizarCanal(canal);
     if (!isDbConnected) {
-      return memoryStore.criarFluxo(nome);
+      return memoryStore.criarFluxo(nome, canalNormalizado);
     }
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
       const insFluxo = await client.query(
-        'INSERT INTO "Fluxos" ("Nome", "Status", "DataCriacao", "EhPadrao") VALUES ($1, true, NOW(), false) RETURNING "Id" as id, "Nome" as nome, "Status" as status, "EhPadrao" as "ehPadrao"',
-        [nome.trim()]
+        'INSERT INTO "Fluxos" ("Nome", "Canal", "Status", "DataCriacao", "EhPadrao") VALUES ($1, $2, true, NOW(), false) RETURNING "Id" as id, "Nome" as nome, "Canal" as canal, "Status" as status, "EhPadrao" as "ehPadrao"',
+        [nome.trim(), canalNormalizado]
       );
       const fluxoId = insFluxo.rows[0].id;
 
@@ -153,6 +188,68 @@ export class ChatbotService {
 
       await client.query('COMMIT');
       return (await this.obterFluxo(fluxoId))!;
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  async duplicarFluxo(fluxoOrigemId: number, novoNome?: string, canalDestino?: CanalTipo): Promise<FluxoBuilderViewModel | null> {
+    if (!isDbConnected) {
+      return memoryStore.duplicarFluxo(fluxoOrigemId, novoNome, canalDestino);
+    }
+    const origem = await this.obterFluxo(fluxoOrigemId);
+    if (!origem) return null;
+
+    const canalFinal = normalizarCanal(canalDestino || (origem.canal === 'whatsapp' ? 'site' : 'whatsapp'));
+    const nomeFinal = (novoNome && novoNome.trim()) ? novoNome.trim() : `${origem.nome} - ${canalFinal === 'site' ? 'Site' : 'WhatsApp'}`;
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const novoFluxoRes = await client.query(
+        `INSERT INTO "Fluxos" ("Nome", "Canal", "Status", "DataCriacao", "EhPadrao") VALUES ($1, $2, true, NOW(), false) RETURNING "Id"`,
+        [nomeFinal, canalFinal]
+      );
+      const novoFluxoId = novoFluxoRes.rows[0].Id;
+
+      const mapaNos = new Map<number, number>();
+      for (const no of origem.nos) {
+        const msgIns = await client.query(
+          `INSERT INTO "Mensagens" ("Conteudo") VALUES ($1) RETURNING "Id"`,
+          [no.conteudo]
+        );
+        const noIns = await client.query(
+          `INSERT INTO "FluxoMensagens" ("FluxoId", "MensagemId", "Titulo", "EhInicio", "PosX", "PosY", "ProximaFluxoMensagemId")
+           VALUES ($1, $2, $3, $4, $5, $6, NULL) RETURNING "Id"`,
+          [novoFluxoId, msgIns.rows[0].Id, no.titulo || '', no.ehInicio, no.posX, no.posY]
+        );
+        mapaNos.set(no.id, noIns.rows[0].Id);
+      }
+
+      for (const no of origem.nos) {
+        if (no.proximoId && mapaNos.has(no.proximoId)) {
+          await client.query(
+            `UPDATE "FluxoMensagens" SET "ProximaFluxoMensagemId" = $1 WHERE "Id" = $2`,
+            [mapaNos.get(no.proximoId), mapaNos.get(no.id)]
+          );
+        }
+        for (const op of no.opcoes) {
+          const novoAtual = mapaNos.get(no.id);
+          const novoDest = op.destinoId ? mapaNos.get(op.destinoId) : null;
+          if (novoAtual && novoDest) {
+            await client.query(
+              `INSERT INTO "Respostas" ("FluxoMensagemAtualId", "PalavraChave", "ProximaFluxoMensagemId") VALUES ($1, $2, $3)`,
+              [novoAtual, op.palavraChave, novoDest]
+            );
+          }
+        }
+      }
+
+      await client.query('COMMIT');
+      return await this.obterFluxo(novoFluxoId);
     } catch (e) {
       await client.query('ROLLBACK');
       throw e;
@@ -192,7 +289,16 @@ export class ChatbotService {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('UPDATE "Fluxos" SET "EhPadrao" = false WHERE "EhPadrao" = true AND "Id" != $1', [fluxoId]);
+      const fRes = await client.query('SELECT COALESCE("Canal", \'whatsapp\') as canal FROM "Fluxos" WHERE "Id" = $1', [fluxoId]);
+      if (fRes.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return false;
+      }
+      const canal = normalizarCanal(fRes.rows[0].canal);
+      await client.query(
+        'UPDATE "Fluxos" SET "EhPadrao" = false WHERE "EhPadrao" = true AND COALESCE("Canal", \'whatsapp\') = $1 AND "Id" != $2',
+        [canal, fluxoId]
+      );
       const res = await client.query('UPDATE "Fluxos" SET "EhPadrao" = true, "Status" = true WHERE "Id" = $1', [fluxoId]);
       await client.query('COMMIT');
       return (res.rowCount ?? 0) > 0;
@@ -202,6 +308,27 @@ export class ChatbotService {
     } finally {
       client.release();
     }
+  }
+
+  async obterFluxoPadraoPorCanal(canal: CanalTipo): Promise<number | null> {
+    const canalNorm = normalizarCanal(canal);
+    if (!isDbConnected) {
+      return memoryStore.obterFluxoPadraoPorCanal(canalNorm);
+    }
+    const res = await pool.query(
+      `SELECT "Id" FROM "Fluxos"
+       WHERE COALESCE("Canal", 'whatsapp') = $1 AND "Status" = true
+       ORDER BY "EhPadrao" DESC, "Id" ASC
+       LIMIT 1`,
+      [canalNorm]
+    );
+    if ((res.rowCount ?? 0) > 0) return res.rows[0].Id;
+
+    const fallback = await pool.query(
+      `SELECT "Id" FROM "Fluxos" WHERE COALESCE("Canal", 'whatsapp') = $1 ORDER BY "Id" ASC LIMIT 1`,
+      [canalNorm]
+    );
+    return fallback.rows[0]?.Id || null;
   }
 
   async excluirFluxo(fluxoId: number): Promise<boolean> {
@@ -528,34 +655,68 @@ export class ChatbotService {
     return res.rows[0]?.Id || null;
   }
 
-  async iniciarConversa(telefone: string, fluxoId: number, canal: string, nomeContato?: string, jidOriginal?: string): Promise<RespostaBot> {
+  async iniciarConversa(telefoneOuSessao: string, fluxoId: number, canal: string, nomeContato?: string, jidOriginal?: string): Promise<RespostaBot> {
     if (!isDbConnected) {
-      return memoryStore.iniciarConversa(telefone, fluxoId, canal, nomeContato, jidOriginal);
+      return memoryStore.iniciarConversa(telefoneOuSessao, fluxoId, canal, nomeContato, jidOriginal);
     }
+    const canalNorm = (canal || 'whatsapp').trim().toLowerCase();
+    const isSite = canalNorm === 'site';
+
     const noInicialId = await this.obterNoInicial(fluxoId);
     if (!noInicialId) {
       return { sucesso: false, mensagens: ['Este fluxo ainda não tem nenhuma mensagem configurada.'], opcoes: [] };
     }
 
     const protocolo = gerarProtocolo();
-    const tel = telefone.trim();
+    const identificador = telefoneOuSessao.trim();
+    const validacaoNome = isSite ? validarNomeVisitante(nomeContato) : { valido: false, nomeLimpo: '' };
 
     const client = await pool.connect();
     let conversaId = 0;
+    let nomeVisitanteFinal: string | null = validacaoNome.valido ? validacaoNome.nomeLimpo : null;
+    let aguardandoNome = false;
+
     try {
       await client.query('BEGIN');
-      const convRes = await client.query(
-        'SELECT "Id" FROM "Conversas" WHERE "TelefoneUsuario" = $1 AND "Canal" = $2',
-        [tel, canal]
-      );
+      const convRes = isSite
+        ? await client.query(
+            'SELECT "Id", "NomeVisitante", "NomeContato" FROM "Conversas" WHERE "SessionId" = $1 AND "Canal" = \'site\' ORDER BY "Id" DESC LIMIT 1',
+            [identificador]
+          )
+        : await client.query(
+            'SELECT "Id", "NomeVisitante", "NomeContato" FROM "Conversas" WHERE "TelefoneUsuario" = $1 AND "Canal" = $2 ORDER BY "Id" DESC LIMIT 1',
+            [identificador, canalNorm]
+          );
+
+      if (isSite && !nomeVisitanteFinal && (convRes.rowCount ?? 0) > 0) {
+        const salvo = convRes.rows[0].NomeVisitante || convRes.rows[0].NomeContato;
+        if (validarNomeVisitante(salvo).valido) {
+          nomeVisitanteFinal = salvo.trim();
+        }
+      }
+
+      aguardandoNome = isSite && !nomeVisitanteFinal;
+      const variaveis = nomeVisitanteFinal ? JSON.stringify({ nome: nomeVisitanteFinal }) : '{}';
 
       if ((convRes.rowCount ?? 0) === 0) {
         const ins = await client.query(`
           INSERT INTO "Conversas" 
-            ("Protocolo", "TelefoneUsuario", "Canal", "FluxoId", "FluxoMensagemAtualId", "NomeContato", "Finalizada", "EmAtendimentoHumano", "JidOriginal", "DataInicio", "DataUltimaInteracao")
-          VALUES ($1, $2, $3, $4, $5, $6, false, false, $7, NOW(), NOW())
+            ("Protocolo", "TelefoneUsuario", "SessionId", "Canal", "FluxoId", "FluxoMensagemAtualId", "NomeContato", "NomeVisitante", "AguardandoNome", "Status", "VariaveisSessao", "Finalizada", "EmAtendimentoHumano", "JidOriginal", "DataInicio", "DataUltimaInteracao")
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'ativa', $10::jsonb, false, false, $11, NOW(), NOW())
           RETURNING "Id"
-        `, [protocolo, tel, canal, fluxoId, noInicialId, nomeContato || null, jidOriginal || null]);
+        `, [
+          protocolo,
+          isSite ? null : identificador,
+          isSite ? identificador : null,
+          canalNorm,
+          fluxoId,
+          noInicialId,
+          isSite ? nomeVisitanteFinal : (nomeContato || null),
+          isSite ? nomeVisitanteFinal : null,
+          aguardandoNome,
+          variaveis,
+          isSite ? null : (jidOriginal || null)
+        ]);
         conversaId = ins.rows[0].Id;
       } else {
         conversaId = convRes.rows[0].Id;
@@ -566,13 +727,27 @@ export class ChatbotService {
             "FluxoId" = $2,
             "FluxoMensagemAtualId" = $3,
             "Finalizada" = false,
+            "Status" = 'ativa',
             "EmAtendimentoHumano" = false,
+            "AguardandoNome" = $4,
+            "NomeVisitante" = COALESCE($5, "NomeVisitante"),
+            "NomeContato" = COALESCE($6, "NomeContato"),
+            "VariaveisSessao" = CASE WHEN $5 IS NOT NULL THEN $7::jsonb ELSE COALESCE("VariaveisSessao", '{}'::jsonb) END,
+            "JidOriginal" = COALESCE($8, "JidOriginal"),
             "DataInicio" = NOW(),
-            "DataUltimaInteracao" = NOW(),
-            "NomeContato" = COALESCE($4, "NomeContato"),
-            "JidOriginal" = COALESCE($5, "JidOriginal")
-          WHERE "Id" = $6
-        `, [protocolo, fluxoId, noInicialId, nomeContato || null, jidOriginal || null, conversaId]);
+            "DataUltimaInteracao" = NOW()
+          WHERE "Id" = $9
+        `, [
+          protocolo,
+          fluxoId,
+          noInicialId,
+          aguardandoNome,
+          isSite ? nomeVisitanteFinal : null,
+          isSite ? nomeVisitanteFinal : (nomeContato || null),
+          variaveis,
+          isSite ? null : (jidOriginal || null),
+          conversaId
+        ]);
       }
 
       await client.query('COMMIT');
@@ -583,23 +758,52 @@ export class ChatbotService {
       client.release();
     }
 
-    const resposta = await this.percorrerAPartirDe(conversaId, noInicialId);
+    // Passo 0 do Site: se ainda não tem nome salvo, pergunta o nome antes do menu
+    if (isSite && aguardandoNome) {
+      const perguntaNome = 'Olá! Para começar, como posso te chamar?';
+      await this.registrarHistorico(conversaId, 'saida', '', [perguntaNome], 'bot');
+      return {
+        sucesso: true,
+        mensagens: [perguntaNome],
+        opcoes: [],
+        noAtualId: noInicialId,
+        protocolo,
+        finalizado: false,
+        aguardandoNome: true,
+        nomeVisitante: null,
+        canal: 'site',
+        conversaId
+      };
+    }
+
+    const resposta = await this.percorrerAPartirDe(conversaId, noInicialId, nomeVisitanteFinal);
     resposta.protocolo = protocolo;
-    await this.registrarHistorico(conversaId, 'saida', '', resposta.mensagens);
+    resposta.canal = canalNorm;
+    resposta.conversaId = conversaId;
+    resposta.aguardandoNome = false;
+    resposta.nomeVisitante = nomeVisitanteFinal;
+    await this.registrarHistorico(conversaId, 'saida', '', resposta.mensagens, 'bot');
     return resposta;
   }
 
-  async processarMensagem(telefone: string, texto: string, canal: string, nomeContato?: string, jidOriginal?: string): Promise<RespostaBot> {
+  async processarMensagem(telefoneOuSessao: string, texto: string, canal: string, nomeContato?: string, jidOriginal?: string): Promise<RespostaBot> {
     if (!isDbConnected) {
-      return memoryStore.processarMensagem(telefone, texto, canal, nomeContato, jidOriginal);
+      return memoryStore.processarMensagem(telefoneOuSessao, texto, canal, nomeContato, jidOriginal);
     }
-    const tel = telefone.trim();
+    const canalNorm = (canal || 'whatsapp').trim().toLowerCase();
+    const isSite = canalNorm === 'site';
+    const identificador = telefoneOuSessao.trim();
     const entrada = normalizar(texto);
 
-    const convRes = await pool.query(
-      'SELECT "Id", "Protocolo", "FluxoId", "FluxoMensagemAtualId", "Finalizada", "NomeContato", COALESCE("EmAtendimentoHumano", false) as "EmAtendimentoHumano" FROM "Conversas" WHERE "TelefoneUsuario" = $1 AND "Canal" = $2',
-      [tel, canal]
-    );
+    const convRes = isSite
+      ? await pool.query(
+          'SELECT "Id", "Protocolo", "FluxoId", "FluxoMensagemAtualId", "Finalizada", "NomeContato", "NomeVisitante", COALESCE("AguardandoNome", false) as "AguardandoNome", COALESCE("EmAtendimentoHumano", false) as "EmAtendimentoHumano" FROM "Conversas" WHERE "SessionId" = $1 AND "Canal" = \'site\' ORDER BY "Id" DESC LIMIT 1',
+          [identificador]
+        )
+      : await pool.query(
+          'SELECT "Id", "Protocolo", "FluxoId", "FluxoMensagemAtualId", "Finalizada", "NomeContato", "NomeVisitante", COALESCE("AguardandoNome", false) as "AguardandoNome", COALESCE("EmAtendimentoHumano", false) as "EmAtendimentoHumano" FROM "Conversas" WHERE "TelefoneUsuario" = $1 AND "Canal" = $2 ORDER BY "Id" DESC LIMIT 1',
+          [identificador, canalNorm]
+        );
 
     let conversa = convRes.rows[0];
 
@@ -612,84 +816,144 @@ export class ChatbotService {
           mensagens: ['🤖 Robô de autoatendimento reativado! Como posso ajudar você agora?'],
           opcoes: [],
           protocolo: conversa.Protocolo,
-          emAtendimentoHumano: false
+          emAtendimentoHumano: false,
+          canal: canalNorm,
+          conversaId: conversa.Id,
+          nomeVisitante: conversa.NomeVisitante || conversa.NomeContato || null
         };
-        await this.registrarHistorico(conversa.Id, 'entrada', texto);
-        await this.registrarHistorico(conversa.Id, 'saida', '', retornoBot.mensagens);
+        await this.registrarHistorico(conversa.Id, 'entrada', texto, undefined, 'visitante');
+        await this.registrarHistorico(conversa.Id, 'saida', '', retornoBot.mensagens, 'bot');
         return retornoBot;
       }
 
       // Registra a mensagem do usuário no histórico para o atendente ver no painel
-      await this.registrarHistorico(conversa.Id, 'entrada', texto);
+      await this.registrarHistorico(conversa.Id, 'entrada', texto, undefined, 'visitante');
+      await pool.query('UPDATE "Conversas" SET "DataUltimaInteracao" = NOW() WHERE "Id" = $1', [conversa.Id]);
       return {
         sucesso: true,
         mensagens: [], // robô em silêncio
         opcoes: [],
         protocolo: conversa.Protocolo,
-        emAtendimentoHumano: true
+        emAtendimentoHumano: true,
+        canal: canalNorm,
+        conversaId: conversa.Id,
+        nomeVisitante: conversa.NomeVisitante || conversa.NomeContato || null
       };
     }
 
-    // Sem conversa ou já finalizada: inicia no fluxo padrão
+    // Sem conversa ou já finalizada: inicia no fluxo padrão do canal correspondente
     if (!conversa || conversa.Finalizada || !conversa.FluxoMensagemAtualId) {
+      const canalDoFluxo: CanalTipo = isSite ? 'site' : 'whatsapp';
       let fluxoPadraoId = conversa?.FluxoId;
-      if (!fluxoPadraoId) {
-        const fpRes = await pool.query('SELECT "Id" FROM "Fluxos" WHERE "EhPadrao" = true AND "Status" = true LIMIT 1');
-        fluxoPadraoId = fpRes.rows[0]?.Id;
-        if (!fluxoPadraoId) {
-          const primeiroFluxo = await pool.query('SELECT "Id" FROM "Fluxos" WHERE "Status" = true ORDER BY "Id" ASC LIMIT 1');
-          fluxoPadraoId = primeiroFluxo.rows[0]?.Id;
-        }
+      if (isSite || !fluxoPadraoId) {
+        fluxoPadraoId = await this.obterFluxoPadraoPorCanal(canalDoFluxo);
       }
 
       if (!fluxoPadraoId) {
         return {
           sucesso: false,
-          mensagens: ['Nenhum fluxo está publicado no momento. Defina um fluxo padrão no painel do WhatsApp.'],
+          mensagens: [`Nenhum fluxo está publicado no momento para o canal ${canalDoFluxo}.`],
           opcoes: []
         };
       }
 
-      if (conversa) {
-        await this.registrarHistorico(conversa.Id, 'entrada', texto);
+      if (conversa && !isSite) {
+        await this.registrarHistorico(conversa.Id, 'entrada', texto, undefined, 'visitante');
       }
 
-      const abertura = await this.iniciarConversa(tel, fluxoPadraoId, canal, nomeContato, jidOriginal);
-      if (!conversa) {
-        const nova = await pool.query('SELECT "Id" FROM "Conversas" WHERE "TelefoneUsuario" = $1 AND "Canal" = $2', [tel, canal]);
+      const abertura = await this.iniciarConversa(identificador, fluxoPadraoId, canalNorm, nomeContato, jidOriginal);
+      if (!conversa && !isSite) {
+        const nova = await pool.query('SELECT "Id" FROM "Conversas" WHERE "TelefoneUsuario" = $1 AND "Canal" = $2 ORDER BY "Id" DESC LIMIT 1', [identificador, canalNorm]);
         if ((nova.rowCount ?? 0) > 0) {
-          await this.registrarHistorico(nova.rows[0].Id, 'entrada', texto);
+          await this.registrarHistorico(nova.rows[0].Id, 'entrada', texto, undefined, 'visitante');
         }
       }
       return abertura;
     }
 
     const conversaId = conversa.Id;
-    if (nomeContato && conversa.NomeContato !== nomeContato) {
+    if (!isSite && nomeContato && conversa.NomeContato !== nomeContato) {
       await pool.query('UPDATE "Conversas" SET "NomeContato" = $1 WHERE "Id" = $2', [nomeContato, conversaId]);
     }
-    if (jidOriginal) {
+    if (!isSite && jidOriginal) {
       await pool.query('UPDATE "Conversas" SET "JidOriginal" = COALESCE("JidOriginal", $1) WHERE "Id" = $2', [jidOriginal, conversaId]);
     }
 
-    await this.registrarHistorico(conversaId, 'entrada', texto);
+    await this.registrarHistorico(conversaId, 'entrada', texto, undefined, 'visitante');
+
+    // ETAPA 0 DO SITE: Coleta e validação obrigatória do nome antes de qualquer menu
+    if (isSite && (conversa.AguardandoNome || !conversa.NomeVisitante)) {
+      const validacao = validarNomeVisitante(texto);
+      if (!validacao.valido) {
+        const pedirNovamente = 'Pode me dizer só seu primeiro nome?';
+        await pool.query('UPDATE "Conversas" SET "AguardandoNome" = true, "DataUltimaInteracao" = NOW() WHERE "Id" = $1', [conversaId]);
+        await this.registrarHistorico(conversaId, 'saida', '', [pedirNovamente], 'bot');
+        return {
+          sucesso: true,
+          entradaInvalida: true,
+          aguardandoNome: true,
+          nomeVisitante: null,
+          canal: 'site',
+          conversaId,
+          protocolo: conversa.Protocolo,
+          noAtualId: conversa.FluxoMensagemAtualId,
+          mensagens: [pedirNovamente],
+          opcoes: []
+        };
+      }
+
+      const nomeSalvo = validacao.nomeLimpo;
+      await pool.query(
+        `UPDATE "Conversas"
+         SET "NomeVisitante" = $1, "NomeContato" = $1, "AguardandoNome" = false,
+             "VariaveisSessao" = jsonb_set(COALESCE("VariaveisSessao", '{}'::jsonb), '{nome}', to_jsonb($1::text), true),
+             "DataUltimaInteracao" = NOW()
+         WHERE "Id" = $2`,
+        [nomeSalvo, conversaId]
+      );
+
+      const noInicialId = await this.obterNoInicial(conversa.FluxoId);
+      const respostaMenu = noInicialId
+        ? await this.percorrerAPartirDe(conversaId, noInicialId, nomeSalvo)
+        : { sucesso: true, mensagens: [], opcoes: [], finalizado: false };
+
+      const saudacao = `Prazer, ${nomeSalvo}! Como posso te ajudar?`;
+      respostaMenu.mensagens = [saudacao, ...respostaMenu.mensagens];
+      respostaMenu.protocolo = conversa.Protocolo;
+      respostaMenu.aguardandoNome = false;
+      respostaMenu.nomeVisitante = nomeSalvo;
+      respostaMenu.canal = 'site';
+      respostaMenu.conversaId = conversaId;
+
+      await this.registrarHistorico(conversaId, 'saida', '', respostaMenu.mensagens, 'bot');
+      return respostaMenu;
+    }
 
     // Comandos globais
     if (COMANDOS_SAIDA.includes(entrada)) {
-      await pool.query('UPDATE "Conversas" SET "Finalizada" = true, "DataUltimaInteracao" = NOW() WHERE "Id" = $1', [conversaId]);
+      await pool.query('UPDATE "Conversas" SET "Finalizada" = true, "Status" = \'finalizada\', "DataUltimaInteracao" = NOW() WHERE "Id" = $1', [conversaId]);
       const despedida: RespostaBot = {
         sucesso: true,
         finalizado: true,
         protocolo: conversa.Protocolo,
+        canal: canalNorm,
+        conversaId,
+        nomeVisitante: conversa.NomeVisitante || conversa.NomeContato || null,
         mensagens: ['Atendimento encerrado. Se precisar, é só mandar uma mensagem que eu começo de novo. 👋'],
         opcoes: []
       };
-      await this.registrarHistorico(conversaId, 'saida', '', despedida.mensagens);
+      await this.registrarHistorico(conversaId, 'saida', '', despedida.mensagens, 'bot');
       return despedida;
     }
 
     if (COMANDOS_REINICIO.includes(entrada) && conversa.FluxoId) {
-      return await this.iniciarConversa(tel, conversa.FluxoId, canal, nomeContato);
+      return await this.iniciarConversa(
+        identificador,
+        conversa.FluxoId,
+        canalNorm,
+        isSite ? (conversa.NomeVisitante || nomeContato) : nomeContato,
+        jidOriginal
+      );
     }
 
     // Resolver próximo passo
@@ -704,6 +968,9 @@ export class ChatbotService {
         entradaInvalida: true,
         noAtualId,
         protocolo: conversa.Protocolo,
+        canal: canalNorm,
+        conversaId,
+        nomeVisitante: conversa.NomeVisitante || conversa.NomeContato || null,
         opcoes,
         mensagens: [
           opcoes.length > 0
@@ -711,15 +978,19 @@ export class ChatbotService {
             : 'Não entendi. Digite *menu* para voltar ao início.'
         ]
       };
-      await this.registrarHistorico(conversaId, 'saida', '', invalida.mensagens);
+      await this.registrarHistorico(conversaId, 'saida', '', invalida.mensagens, 'bot');
       return invalida;
     }
 
     await pool.query('UPDATE "Conversas" SET "FluxoMensagemAtualId" = $1, "DataUltimaInteracao" = NOW() WHERE "Id" = $2', [proximoNoId, conversaId]);
 
-    const resposta = await this.percorrerAPartirDe(conversaId, proximoNoId);
+    const nomeAtual = conversa.NomeVisitante || conversa.NomeContato || null;
+    const resposta = await this.percorrerAPartirDe(conversaId, proximoNoId, nomeAtual);
     resposta.protocolo = conversa.Protocolo;
-    await this.registrarHistorico(conversaId, 'saida', '', resposta.mensagens);
+    resposta.canal = canalNorm;
+    resposta.conversaId = conversaId;
+    resposta.nomeVisitante = nomeAtual;
+    await this.registrarHistorico(conversaId, 'saida', '', resposta.mensagens, 'bot');
     return resposta;
   }
 
@@ -760,7 +1031,7 @@ export class ChatbotService {
     return null;
   }
 
-  private async percorrerAPartirDe(conversaId: number, noInicialId: number): Promise<RespostaBot> {
+  private async percorrerAPartirDe(conversaId: number, noInicialId: number, nomeVisitante?: string | null): Promise<RespostaBot> {
     const resposta: RespostaBot = {
       sucesso: true,
       mensagens: [],
@@ -788,6 +1059,7 @@ export class ChatbotService {
 
       let msgLimpa = (no.Conteudo || '')
         .replace(/\[ATENDENTE\]|\[PAUSAR\]|\{\{pausar\}\}|\{\{atendente\}\}/gi, '')
+        .replace(/\{\{nome\}\}/gi, nomeVisitante || 'Visitante')
         .trim();
 
       if (msgLimpa) {
@@ -847,22 +1119,29 @@ export class ChatbotService {
     return resposta;
   }
 
-  async registrarHistorico(conversaId: number, direcao: 'entrada' | 'saida', conteudo: string, respostasDoBot?: string[]) {
+  async registrarHistorico(
+    conversaId: number,
+    direcao: 'entrada' | 'saida',
+    conteudo: string,
+    respostasDoBot?: string[],
+    remetente?: 'bot' | 'visitante' | 'funcionario'
+  ) {
     if (!conversaId) return;
+    const remFinal = remetente || (direcao === 'entrada' ? 'visitante' : 'bot');
     const client = await pool.connect();
     try {
       if (conteudo && conteudo.trim()) {
         await client.query(
-          'INSERT INTO "HistoricoMensagens" ("ConversaId", "Direcao", "Conteudo", "DataEnvio") VALUES ($1, $2, $3, NOW())',
-          [conversaId, direcao, conteudo.trim()]
+          'INSERT INTO "HistoricoMensagens" ("ConversaId", "Direcao", "Remetente", "Conteudo", "DataEnvio") VALUES ($1, $2, $3, $4, NOW())',
+          [conversaId, direcao, remFinal, conteudo.trim()]
         );
       }
       if (respostasDoBot && respostasDoBot.length > 0) {
         for (const msg of respostasDoBot) {
           if (msg && msg.trim()) {
             await client.query(
-              'INSERT INTO "HistoricoMensagens" ("ConversaId", "Direcao", "Conteudo", "DataEnvio") VALUES ($1, $2, $3, NOW())',
-              [conversaId, 'saida', msg.trim()]
+              'INSERT INTO "HistoricoMensagens" ("ConversaId", "Direcao", "Remetente", "Conteudo", "DataEnvio") VALUES ($1, $2, $3, $4, NOW())',
+              [conversaId, 'saida', remetente || 'bot', msg.trim()]
             );
           }
         }
@@ -870,6 +1149,44 @@ export class ChatbotService {
     } finally {
       client.release();
     }
+  }
+
+  async obterHistoricoPorSessaoSite(sessionId: string): Promise<{
+    conversaId: number;
+    nomeVisitante: string | null;
+    emAtendimentoHumano: boolean;
+    aguardandoNome: boolean;
+    mensagens: { id: number; direcao: 'entrada' | 'saida'; remetente: string; conteudo: string; data: string }[];
+  } | null> {
+    if (!isDbConnected) {
+      return memoryStore.obterHistoricoPorSessaoSite(sessionId);
+    }
+    const convRes = await pool.query(
+      'SELECT "Id", "NomeVisitante", "NomeContato", COALESCE("EmAtendimentoHumano", false) as "EmAtendimentoHumano", COALESCE("AguardandoNome", false) as "AguardandoNome" FROM "Conversas" WHERE "SessionId" = $1 AND "Canal" = \'site\' ORDER BY "Id" DESC LIMIT 1',
+      [sessionId]
+    );
+    if (convRes.rowCount === 0) return null;
+    const c = convRes.rows[0];
+    const histRes = await pool.query(
+      'SELECT "Id" as id, "Direcao" as direcao, COALESCE("Remetente", CASE WHEN "Direcao" = \'entrada\' THEN \'visitante\' ELSE \'bot\' END) as remetente, "Conteudo" as conteudo, "DataEnvio" as data FROM "HistoricoMensagens" WHERE "ConversaId" = $1 ORDER BY "Id" ASC',
+      [c.Id]
+    );
+    return {
+      conversaId: c.Id,
+      nomeVisitante: c.NomeVisitante || c.NomeContato || null,
+      emAtendimentoHumano: c.EmAtendimentoHumano,
+      aguardandoNome: c.AguardandoNome,
+      mensagens: histRes.rows.map(m => {
+        const d = new Date(m.data);
+        return {
+          id: m.id,
+          direcao: m.direcao,
+          remetente: m.remetente,
+          conteudo: m.conteudo,
+          data: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+        };
+      })
+    };
   }
 
   async alternarAtendimentoHumano(conversaId: number, emAtendimentoHumano: boolean): Promise<boolean> {

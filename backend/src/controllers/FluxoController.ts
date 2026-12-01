@@ -4,7 +4,8 @@ import { chatbotService } from '../services/ChatbotService';
 export class FluxoController {
   async listar(req: Request, res: Response) {
     try {
-      const fluxos = await chatbotService.listarFluxos();
+      const canal = typeof req.query.canal === 'string' ? req.query.canal.toLowerCase() : undefined;
+      const fluxos = await chatbotService.listarFluxos(canal);
       return res.json({ sucesso: true, fluxos });
     } catch (err: any) {
       console.error('Erro ao listar fluxos:', err);
@@ -28,14 +29,31 @@ export class FluxoController {
 
   async criar(req: Request, res: Response) {
     try {
-      const { nome } = req.body;
+      const { nome, canal } = req.body;
       if (!nome || !nome.trim()) {
         return res.status(400).json({ sucesso: false, erro: 'Nome é obrigatório.' });
       }
-      const fluxo = await chatbotService.criarFluxo(nome);
+      const canalFinal = canal === 'site' ? 'site' : 'whatsapp';
+      const fluxo = await chatbotService.criarFluxo(nome, canalFinal);
       return res.status(201).json({ sucesso: true, fluxo });
     } catch (err: any) {
       console.error('Erro ao criar fluxo:', err);
+      return res.status(500).json({ sucesso: false, erro: err.message });
+    }
+  }
+
+  async duplicar(req: Request, res: Response) {
+    try {
+      const id = parseInt(String(req.params.id), 10);
+      const { nome, canal } = req.body || {};
+      const canalFinal = canal === 'site' ? 'site' : canal === 'whatsapp' ? 'whatsapp' : undefined;
+      const fluxo = await chatbotService.duplicarFluxo(id, nome, canalFinal);
+      if (!fluxo) {
+        return res.status(404).json({ sucesso: false, erro: 'Fluxo de origem não encontrado.' });
+      }
+      return res.status(201).json({ sucesso: true, fluxo });
+    } catch (err: any) {
+      console.error('Erro ao duplicar fluxo:', err);
       return res.status(500).json({ sucesso: false, erro: err.message });
     }
   }

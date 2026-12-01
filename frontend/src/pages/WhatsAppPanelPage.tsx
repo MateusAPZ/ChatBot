@@ -1,12 +1,25 @@
 import React, { useEffect, useState, useRef } from 'react';
 import {
   BadgeCheck, Cloud, PlugZap, Send, Copy, Eye, X, Loader2, Smartphone, MonitorPlay,
-  QrCode, RefreshCw, CheckCircle2, Headphones, Bot, Pause, AlertTriangle
+  QrCode, RefreshCw, CheckCircle2, Headphones, Bot, Pause, AlertTriangle, Globe
 } from 'lucide-react';
 import { apiService } from '../api/client';
 import { PainelWhatsAppDados, MensagemHistorico } from '../types';
 import { useToast } from '../context/ToastContext';
 import { CorretorOrtografico } from '../components/CorretorOrtografico';
+
+function formatarTelefoneBR(tel?: string | null): string {
+  if (!tel) return '—';
+  const digitos = tel.replace(/\D/g, '');
+  const semDdi = digitos.length >= 12 && digitos.startsWith('55') ? digitos.slice(2) : digitos;
+  if (semDdi.length === 11) {
+    return `(${semDdi.slice(0, 2)}) ${semDdi.slice(2, 7)}-${semDdi.slice(7)}`;
+  }
+  if (semDdi.length === 10) {
+    return `(${semDdi.slice(0, 2)}) ${semDdi.slice(2, 6)}-${semDdi.slice(6)}`;
+  }
+  return tel;
+}
 
 export const WhatsAppPanelPage: React.FC = () => {
   const [painel, setPainel] = useState<PainelWhatsAppDados | null>(null);
@@ -31,6 +44,7 @@ export const WhatsAppPanelPage: React.FC = () => {
   const [enviandoTeste, setEnviandoTeste] = useState(false);
 
   // Modal de histórico & Atendimento Humano
+  const [filtroCanalConversas, setFiltroCanalConversas] = useState<'todos' | 'whatsapp' | 'site'>('todos');
   const [modalAberto, setModalAberto] = useState(false);
   const [conversaAtivaId, setConversaAtivaId] = useState<number | null>(null);
   const [historicoCarregando, setHistoricoCarregando] = useState(false);
@@ -41,7 +55,10 @@ export const WhatsAppPanelPage: React.FC = () => {
     id?: number;
     protocolo: string;
     telefone: string;
+    sessionId?: string | null;
     contato: string | null;
+    nomeVisitante?: string | null;
+    canal?: string;
     emAtendimentoHumano?: boolean;
     mensagens: MensagemHistorico[];
   } | null>(null);
@@ -736,34 +753,69 @@ export const WhatsAppPanelPage: React.FC = () => {
             </form>
           </div>
 
-          {/* Conversas Recentes */}
+          {/* Conversas Recentes (Painel do Funcionário) */}
           <div className="bg-[#11141a] border border-white/5 rounded-2xl overflow-hidden">
-            <div className="flex items-center gap-2 text-gray-300 p-5 pb-3">
-              <Smartphone className="w-4 h-4 text-emerald-400" />
-              <h2 className="text-sm font-semibold">Conversas recentes</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-gray-300 p-5 pb-3">
+              <div className="flex items-center gap-2">
+                <Smartphone className="w-4 h-4 text-emerald-400" />
+                <h2 className="text-sm font-semibold">Conversas recentes</h2>
+              </div>
+              <div className="flex items-center gap-1">
+                {(['todos', 'whatsapp', 'site'] as const).map(c => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setFiltroCanalConversas(c)}
+                    className={`text-[10px] font-semibold px-2 py-1 rounded-md border transition ${
+                      filtroCanalConversas === c
+                        ? c === 'site'
+                          ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                          : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : 'bg-transparent text-gray-500 border-white/10 hover:text-gray-200'
+                    }`}
+                  >
+                    {c === 'todos' ? 'Todos' : c === 'site' ? 'Site' : 'WhatsApp'}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            {painel.conversas.length === 0 ? (
+            {painel.conversas.filter(c => filtroCanalConversas === 'todos' || c.canal === filtroCanalConversas).length === 0 ? (
               <p className="text-xs text-gray-600 px-5 pb-5">
                 Nenhuma conversa ainda. Assim que alguém escrever para o bot, ela aparecerá aqui.
               </p>
             ) : (
-              <div className="divide-y divide-white/5 max-h-[420px] overflow-y-auto">
-                {painel.conversas.map(conversa => {
+              <div className="divide-y divide-white/5 max-h-[440px] overflow-y-auto">
+                {painel.conversas
+                  .filter(c => filtroCanalConversas === 'todos' || c.canal === filtroCanalConversas)
+                  .map(conversa => {
                   const dataFormatada = new Date(conversa.dataUltimaInteracao).toLocaleString('pt-BR', {
                     day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'
                   });
+                  const isSite = conversa.canal === 'site';
+                  const nomeExibicao = isSite
+                    ? (conversa.nomeVisitante || conversa.nomeContato || 'Visitante do Site')
+                    : (conversa.nomeContato || formatarTelefoneBR(conversa.telefone));
+                  const ultimaMsg = (conversa.ultimaMensagem || conversa.passoAtual || '').replace(/\s+/g, ' ').trim();
 
                   return (
-                    <div key={conversa.id} className="px-5 py-3 flex items-center gap-3 hover:bg-white/[0.02] transition">
+                    <div
+                      key={conversa.id}
+                      onClick={() => handleAbrirHistorico(conversa.id)}
+                      className="px-5 py-3 flex items-center gap-3 hover:bg-white/[0.02] transition cursor-pointer"
+                    >
                       <span
                         className={`w-9 h-9 shrink-0 rounded-full flex items-center justify-center ${
-                          conversa.canal === 'whatsapp'
+                          isSite
+                            ? 'bg-sky-500/10 text-sky-400'
+                            : conversa.canal === 'whatsapp'
                             ? 'bg-emerald-500/10 text-emerald-400'
                             : 'bg-sky-500/10 text-sky-400'
                         }`}
                       >
-                        {conversa.canal === 'whatsapp' ? (
+                        {isSite ? (
+                          <Globe className="w-4 h-4" />
+                        ) : conversa.canal === 'whatsapp' ? (
                           <Smartphone className="w-4 h-4" />
                         ) : (
                           <MonitorPlay className="w-4 h-4" />
@@ -771,12 +823,26 @@ export const WhatsAppPanelPage: React.FC = () => {
                       </span>
 
                       <div className="min-w-0 flex-1">
-                        <p className="text-xs font-medium text-gray-200 truncate">
-                          {conversa.nomeContato || conversa.telefone}
-                          <span className="text-gray-600 font-normal"> · {conversa.fluxoNome}</span>
-                        </p>
-                        <p className="text-[11px] text-gray-600 truncate">
-                          {conversa.protocolo} · {conversa.totalMensagens} msg · {dataFormatada}
+                        <div className="flex items-center gap-2 min-w-0">
+                          <p className="text-xs font-semibold text-white truncate">
+                            {nomeExibicao}
+                          </p>
+                          <span className={`shrink-0 text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border ${
+                            isSite
+                              ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          }`}>
+                            {isSite ? 'Site' : 'WhatsApp'}
+                          </span>
+                        </div>
+                        {ultimaMsg && (
+                          <p className="text-[11px] text-gray-400 truncate mt-0.5">
+                            {ultimaMsg}
+                          </p>
+                        )}
+                        <p className="text-[10px] text-gray-600 truncate mt-0.5">
+                          {!isSite && conversa.telefone ? `${formatarTelefoneBR(conversa.telefone)} · ` : ''}
+                          {conversa.totalMensagens} msg · {dataFormatada}
                         </p>
                       </div>
 
@@ -799,7 +865,10 @@ export const WhatsAppPanelPage: React.FC = () => {
 
                       <button
                         type="button"
-                        onClick={() => handleAbrirHistorico(conversa.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleAbrirHistorico(conversa.id);
+                        }}
                         className="shrink-0 p-1.5 rounded-md text-gray-600 hover:text-gray-200 hover:bg-white/5 transition"
                         title="Ver histórico e atender"
                       >
@@ -819,59 +888,85 @@ export const WhatsAppPanelPage: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6">
           <div className="bg-[#11141a] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
             {/* CABEÇALHO DO MODAL */}
-            <div className="h-16 shrink-0 px-5 flex items-center justify-between border-b border-white/5 gap-3">
-              <div className="min-w-0 flex items-center gap-3">
-                <span className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
-                  dadosHistorico?.emAtendimentoHumano ? 'bg-amber-500/10 text-amber-400' : 'bg-emerald-500/10 text-emerald-400'
-                }`}>
-                  {dadosHistorico?.emAtendimentoHumano ? <Headphones className="w-4 h-4" /> : <Bot className="w-4 h-4" />}
-                </span>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-white truncate flex items-center gap-2">
-                    {dadosHistorico?.contato || dadosHistorico?.telefone || 'Histórico'}
-                    <span className="text-[11px] text-gray-500 font-normal">({dadosHistorico?.telefone})</span>
-                  </p>
-                  <p className="text-[11px] text-gray-500 truncate">
-                    Protocolo #{dadosHistorico?.protocolo}
-                  </p>
+            {(() => {
+              const isSiteModal = dadosHistorico?.canal === 'site';
+              const nomeGrande = isSiteModal
+                ? (dadosHistorico?.nomeVisitante || dadosHistorico?.contato || 'Visitante do Site')
+                : (dadosHistorico?.contato || formatarTelefoneBR(dadosHistorico?.telefone) || 'Atendimento');
+              return (
+                <div className="px-5 py-3.5 shrink-0 flex items-center justify-between border-b border-white/5 gap-3">
+                  <div className="min-w-0 flex items-center gap-3">
+                    <span className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                      dadosHistorico?.emAtendimentoHumano
+                        ? 'bg-amber-500/15 text-amber-400'
+                        : isSiteModal
+                        ? 'bg-sky-500/15 text-sky-400'
+                        : 'bg-emerald-500/15 text-emerald-400'
+                    }`}>
+                      {dadosHistorico?.emAtendimentoHumano ? <Headphones className="w-5 h-5" /> : isSiteModal ? <Globe className="w-5 h-5" /> : <Bot className="w-5 h-5" />}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h3 className="text-base sm:text-lg font-bold text-white truncate">
+                          {nomeGrande}
+                        </h3>
+                        <span className={`shrink-0 inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
+                          isSiteModal
+                            ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                            : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        }`}>
+                          {isSiteModal ? <Globe className="w-3 h-3" /> : <Smartphone className="w-3 h-3" />}
+                          {isSiteModal ? 'Site' : 'WhatsApp'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-400 truncate mt-0.5">
+                        {isSiteModal ? (
+                          <>Nome: <strong className="text-gray-200">{nomeGrande}</strong> · Canal: <strong className="text-sky-300">Site</strong></>
+                        ) : (
+                          <>Nome: <strong className="text-gray-200">{dadosHistorico?.contato || 'Não informado'}</strong> · Número: <strong className="text-gray-200">{formatarTelefoneBR(dadosHistorico?.telefone)}</strong> · Canal: <strong className="text-emerald-300">WhatsApp</strong></>
+                        )}
+                        {dadosHistorico?.protocolo ? ` · #${dadosHistorico.protocolo}` : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {/* BOTÃO LIGAR / PAUSAR ROBÔ */}
+                    {dadosHistorico?.emAtendimentoHumano ? (
+                      <button
+                        type="button"
+                        onClick={() => handleAlternarModoAtendente(true)}
+                        disabled={alternandoModoBot}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition"
+                        title="Reativar respostas automáticas do bot"
+                      >
+                        {alternandoModoBot ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bot className="w-3.5 h-3.5" />}
+                        Ligar Robô Novamente 🤖
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleAlternarModoAtendente(false)}
+                        disabled={alternandoModoBot}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-semibold transition"
+                        title="Pausar o bot para falar diretamente com o cidadão"
+                      >
+                        {alternandoModoBot ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Pause className="w-3.5 h-3.5" />}
+                        Pausar Robô (Assumir) 👨‍💻
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setModalAberto(false)}
+                      className="text-gray-500 hover:text-gray-200 p-1.5 rounded-lg hover:bg-white/5 transition"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                {/* BOTÃO LIGAR / PAUSAR ROBÔ */}
-                {dadosHistorico?.emAtendimentoHumano ? (
-                  <button
-                    type="button"
-                    onClick={() => handleAlternarModoAtendente(true)}
-                    disabled={alternandoModoBot}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition"
-                    title="Reativar respostas automáticas do bot"
-                  >
-                    {alternandoModoBot ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bot className="w-3.5 h-3.5" />}
-                    Ligar Robô Novamente 🤖
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => handleAlternarModoAtendente(false)}
-                    disabled={alternandoModoBot}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-semibold transition"
-                    title="Pausar o bot para falar diretamente com o cidadão"
-                  >
-                    {alternandoModoBot ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Pause className="w-3.5 h-3.5" />}
-                    Pausar Robô (Assumir) 👨‍💻
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setModalAberto(false)}
-                  className="text-gray-500 hover:text-gray-200 p-1.5 rounded-lg hover:bg-white/5 transition"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+              );
+            })()}
 
             {/* BANNER INFORMATIVO SE ROBÔ ESTIVER PAUSADO */}
             {dadosHistorico?.emAtendimentoHumano && (

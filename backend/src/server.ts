@@ -64,6 +64,7 @@ router.get('/fluxos/:id', (req, res) => fluxoController.obter(req, res));
 router.put('/fluxos/:id/renomear', (req, res) => fluxoController.renomear(req, res));
 router.post('/fluxos/:id/status', (req, res) => fluxoController.alternarStatus(req, res));
 router.post('/fluxos/:id/padrao', (req, res) => fluxoController.definirPadrao(req, res));
+router.post('/fluxos/:id/duplicar', (req, res) => fluxoController.duplicar(req, res));
 router.delete('/fluxos/:id', (req, res) => fluxoController.excluir(req, res));
 
 // Nós do Fluxo
@@ -82,6 +83,105 @@ router.delete('/fluxos/nos/:noId', (req, res) => fluxoController.excluirNo(req, 
 router.get('/simulador/fluxos', (req, res) => simuladorController.obterFluxos(req, res));
 router.post('/simulador/iniciar', (req, res) => simuladorController.iniciarSimulacao(req, res));
 router.post('/simulador/mensagem', (req, res) => simuladorController.enviarMensagem(req, res));
+
+// 2.5 API Pública do Widget do Site (sempre canal='site', nunca usa fluxo do WhatsApp)
+router.get('/widget/fluxo', async (_req, res) => {
+  try {
+    const fluxoSiteId = await chatbotService.obterFluxoPadraoPorCanal('site');
+    const fluxosSite = await chatbotService.listarFluxos('site');
+    return res.json({
+      sucesso: true,
+      canal: 'site',
+      token: 'widget-site-publico',
+      fluxoId: fluxoSiteId,
+      fluxos: fluxosSite
+    });
+  } catch (err: any) {
+    return res.status(500).json({ sucesso: false, erro: err.message });
+  }
+});
+
+router.post('/widget/iniciar', async (req, res) => {
+  try {
+    const { sessionId, nomeVisitante, fluxoId } = req.body || {};
+    const sessao = (sessionId || `site_${Date.now()}_${Math.floor(Math.random() * 10000)}`).toString().trim();
+
+    let idFluxoSite = await chatbotService.obterFluxoPadraoPorCanal('site');
+    if (fluxoId) {
+      const f = await chatbotService.obterFluxo(parseInt(String(fluxoId), 10));
+      if (f && f.canal === 'site') {
+        idFluxoSite = f.id;
+      }
+    }
+
+    if (!idFluxoSite) {
+      return res.status(404).json({
+        sucesso: false,
+        erro: 'Nenhum fluxo do canal Site está configurado no momento.'
+      });
+    }
+
+    const resposta = await chatbotService.iniciarConversa(
+      sessao,
+      idFluxoSite,
+      'site',
+      nomeVisitante ? String(nomeVisitante).trim() : undefined
+    );
+
+    return res.json({
+      ...resposta,
+      sessionId: sessao,
+      canal: 'site',
+      fluxoId: idFluxoSite
+    });
+  } catch (err: any) {
+    console.error('Erro em /widget/iniciar:', err);
+    return res.status(500).json({ sucesso: false, erro: err.message });
+  }
+});
+
+router.post('/widget/mensagem', async (req, res) => {
+  try {
+    const { sessionId, texto, nomeVisitante } = req.body || {};
+    if (!sessionId || !String(sessionId).trim()) {
+      return res.status(400).json({ sucesso: false, erro: 'sessionId é obrigatório.' });
+    }
+    const sessao = String(sessionId).trim();
+    const msgTexto = (texto || '').toString();
+
+    const resposta = await chatbotService.processarMensagem(
+      sessao,
+      msgTexto,
+      'site',
+      nomeVisitante ? String(nomeVisitante).trim() : undefined
+    );
+
+    return res.json({
+      ...resposta,
+      sessionId: sessao,
+      canal: 'site'
+    });
+  } catch (err: any) {
+    console.error('Erro em /widget/mensagem:', err);
+    return res.status(500).json({ sucesso: false, erro: err.message });
+  }
+});
+
+router.get('/widget/historico/:sessionId', async (req, res) => {
+  try {
+    const sessionId = String(req.params.sessionId || '').trim();
+    if (!sessionId) {
+      return res.status(400).json({ sucesso: false, erro: 'sessionId inválido.' });
+    }
+    const historico = await chatbotService.obterHistoricoPorSessaoSite(sessionId);
+    if (!historico) {
+      return res.json({ sucesso: true, canal: 'site', mensagens: [], emAtendimentoHumano: false });
+    }
+    return res.json({ sucesso: true, canal: 'site', ...historico });
+  } catch (err: any) {
+    return res.status(500).json({ sucesso: false, erro: err.message });
+  }
+});
 
 // 3. Painel WhatsApp & Conversas
 router.get('/whatsapp/painel', (req, res) => whatsAppController.obterPainel(req, res));
