@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { ThemeToggle } from '../components/ThemeToggle';
 import {
   Lock, User, Eye, EyeOff, Loader2, ShieldCheck, HeartPulse,
   KeyRound, Sparkles, AlertCircle, ArrowRight
@@ -55,6 +56,11 @@ export const LoginPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#0d0f13] text-gray-200 flex flex-col justify-center items-center p-4 relative overflow-hidden select-none">
+      {/* Botão de alternância de tema no cabeçalho/topo */}
+      <div className="absolute top-4 right-4 z-20">
+        <ThemeToggle />
+      </div>
+
       {/* Luzes de fundo decorativas */}
       <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[350px] bg-emerald-500/10 rounded-full blur-[140px] pointer-events-none" />
       <div className="absolute bottom-10 right-10 w-[300px] h-[300px] bg-sky-500/5 rounded-full blur-[120px] pointer-events-none" />

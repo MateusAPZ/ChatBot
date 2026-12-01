@@ -8,7 +8,9 @@ import { apiService } from '../api/client';
 import { FluxoBuilderViewModel, NoBuilder } from '../types';
 import { useToast } from '../context/ToastContext';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import { CorretorOrtografico } from '../components/CorretorOrtografico';
+import { ThemeToggle } from '../components/ThemeToggle';
 
 const LARGURA_NO = 256;
 const COLUNA = 340;
@@ -19,6 +21,9 @@ export const FlowBuilderPage: React.FC = () => {
   const fluxoId = parseInt(id || '0', 10);
   const { toast } = useToast();
   const { user, logout } = useAuth();
+  const { isLight } = useTheme();
+  const corSetaAzul = isLight ? '#0E7490' : '#38bdf8';
+  const corSetaAmbar = isLight ? '#D97706' : '#fbbf24';
 
   const [fluxo, setFluxo] = useState<FluxoBuilderViewModel | null>(null);
   const [carregando, setCarregando] = useState(true);
@@ -676,6 +681,8 @@ export const FlowBuilderPage: React.FC = () => {
             <Play className="w-3.5 h-3.5" /> Testar bot
           </Link>
 
+          <ThemeToggle />
+
           {user && (
             <button
               type="button"
@@ -782,10 +789,10 @@ export const FlowBuilderPage: React.FC = () => {
             <svg width="6000" height="4000" className="absolute top-0 left-0 pointer-events-none">
               <defs>
                 <marker id="seta-azul" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 0 L 10 5 L 0 10 z" fill="#38bdf8" />
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill={corSetaAzul} />
                 </marker>
                 <marker id="seta-ambar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 0 L 10 5 L 0 10 z" fill="#fbbf24" />
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill={corSetaAmbar} />
                 </marker>
               </defs>
 
@@ -806,7 +813,7 @@ export const FlowBuilderPage: React.FC = () => {
                       <path
                         key={`op-${op.id}`}
                         d={`M ${x1} ${y1} C ${x1 + curva} ${y1}, ${x2 - curva} ${y2}, ${x2} ${y2}`}
-                        stroke="#fbbf24"
+                        stroke={corSetaAmbar}
                         strokeWidth="2"
                         fill="none"
                         opacity="0.75"
@@ -828,7 +835,7 @@ export const FlowBuilderPage: React.FC = () => {
                     <path
                       key={`seq-${no.id}`}
                       d={`M ${x1} ${y1} C ${x1 + curva} ${y1}, ${x2 - curva} ${y2}, ${x2} ${y2}`}
-                      stroke="#38bdf8"
+                      stroke={corSetaAzul}
                       strokeWidth="2"
                       fill="none"
                       opacity="0.75"

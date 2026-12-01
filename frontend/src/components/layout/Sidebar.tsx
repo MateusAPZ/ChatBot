@@ -2,6 +2,7 @@ import React from 'react';
 import { NavLink } from 'react-router-dom';
 import { MessageCircleMore, Workflow, PlayCircle, Smartphone, FlaskConical, LogOut } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { ThemeToggle } from '../ThemeToggle';
 
 export const Sidebar: React.FC = () => {
   const { user, logout } = useAuth();
@@ -13,15 +14,18 @@ export const Sidebar: React.FC = () => {
 
   return (
     <aside className="w-60 shrink-0 border-r border-white/5 bg-[#11141a] flex flex-col min-h-screen">
-      <NavLink to="/" className="h-16 px-5 flex items-center gap-3 border-b border-white/5">
-        <span className="w-9 h-9 rounded-xl bg-emerald-500 flex items-center justify-center text-[#0d0f13]">
-          <MessageCircleMore className="w-5 h-5 text-[#0d0f13]" />
-        </span>
-        <span className="leading-tight">
-          <span className="block text-sm font-semibold text-white">Chatbot Studio</span>
-          <span className="block text-[11px] text-gray-500">WhatsApp Business</span>
-        </span>
-      </NavLink>
+      <div className="h-16 px-4 flex items-center justify-between gap-2 border-b border-white/5">
+        <NavLink to="/" className="flex items-center gap-2.5 min-w-0">
+          <span className="w-9 h-9 rounded-xl bg-emerald-500 flex items-center justify-center text-[#0d0f13] shrink-0">
+            <MessageCircleMore className="w-5 h-5 text-[#0d0f13]" />
+          </span>
+          <span className="leading-tight min-w-0">
+            <span className="block text-sm font-semibold text-white truncate">Chatbot Studio</span>
+            <span className="block text-[11px] text-gray-500 truncate">WhatsApp Business</span>
+          </span>
+        </NavLink>
+        <ThemeToggle />
+      </div>
 
       <nav className="p-3 space-y-1 flex-1">
         <p className="px-3 pt-2 pb-1 text-[10px] font-bold uppercase tracking-widest text-gray-600">Construir</p>
