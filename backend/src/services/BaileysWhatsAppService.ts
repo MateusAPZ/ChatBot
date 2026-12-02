@@ -51,6 +51,34 @@ export class BaileysWhatsAppService {
   private mensagemStatus: string = 'Aguardando inicialização da conexão.';
   private authDir: string;
   private inicializando = false;
+  private idsEnviadosPeloServidor = new Set<string>();
+  private assinaturasEnviadas = new Set<string>();
+
+  private marcarEnvioServidor(jid: string, texto: string, msgId?: string | null) {
+    const assinatura = `${jid.split('@')[0]}::${texto.trim()}`;
+    this.assinaturasEnviadas.add(assinatura);
+    setTimeout(() => this.assinaturasEnviadas.delete(assinatura), 15000);
+
+    if (msgId) {
+      this.idsEnviadosPeloServidor.add(msgId);
+      setTimeout(() => this.idsEnviadosPeloServidor.delete(msgId), 60000);
+    }
+  }
+
+  private ehEcoDoServidor(jid: string, texto: string, msgId?: string | null): boolean {
+    if (msgId && this.idsEnviadosPeloServidor.has(msgId)) return true;
+    const assinatura = `${jid.split('@')[0]}::${texto.trim()}`;
+    return this.assinaturasEnviadas.has(assinatura);
+  }
+
+  private async enviarTextoRastreado(jid: string, texto: string) {
+    this.marcarEnvioServidor(jid, texto);
+    const sent = await this.socket?.sendMessage(jid, { text: texto });
+    if (sent?.key?.id) {
+      this.marcarEnvioServidor(jid, texto, sent.key.id);
+    }
+    return sent;
+  }
 
   constructor() {
     this.authDir = process.env.VERCEL
@@ -302,10 +330,13 @@ export class BaileysWhatsAppService {
           }
 
           // 2. Mensagens originadas do próprio aparelho (fromMe: true)
-          // Registra no histórico como resposta do atendente humano (sem responder a si mesmo)
+          // Ignora ecos enviados pelo próprio servidor (bot ou painel) para não duplicar no histórico
           if (fromMe) {
             const textoEnviado = extrairTextoMensagem(msg);
             if (textoEnviado) {
+              if (this.ehEcoDoServidor(remoteJid, textoEnviado, msg.key.id)) {
+                continue;
+              }
               console.log(`👨‍💻 [Atendente WhatsApp] Mensagem enviada pelo celular para ${remoteJid}: "${textoEnviado}"`);
               await chatbotService.registrarMensagemAtendente(remoteJid, textoEnviado);
             }
@@ -347,7 +378,7 @@ export class BaileysWhatsAppService {
             // Devolve cada mensagem do bot ao munícipe usando o exato remoteJid de origem (suporta @s.whatsapp.net e @lid)
             for (const msgBot of resposta.mensagens) {
               console.log(`📤 [WhatsApp Enviando] Para ${remoteJid}: "${msgBot.slice(0, 50)}..."`);
-              await this.socket?.sendMessage(remoteJid, { text: msgBot });
+              await this.enviarTextoRastreado(remoteJid, msgBot);
               // Pequeno delay natural de digitação
               await new Promise((r) => setTimeout(r, 600));
             }
@@ -403,7 +434,7 @@ export class BaileysWhatsAppService {
     // 1. Se já é um JID completo (@s.whatsapp.net ou @lid)
     if (telefone.includes('@')) {
       try {
-        await this.socket.sendMessage(telefone, { text: texto });
+        await this.enviarTextoRastreado(telefone, texto);
         return { sucesso: true };
       } catch (err: any) {
         console.error(`Falha ao enviar mensagem via Baileys para JID direto ${telefone}:`, err);
@@ -417,12 +448,12 @@ export class BaileysWhatsAppService {
     const jidAlternativo = ehLid ? `${numLimpo}@s.whatsapp.net` : `${numLimpo}@lid`;
 
     try {
-      await this.socket.sendMessage(jidPrincipal, { text: texto });
+      await this.enviarTextoRastreado(jidPrincipal, texto);
       return { sucesso: true };
     } catch (errPrincipal: any) {
       console.warn(`Tentativa de envio para ${jidPrincipal} falhou, tentando alternativa ${jidAlternativo}:`, errPrincipal.message);
       try {
-        await this.socket.sendMessage(jidAlternativo, { text: texto });
+        await this.enviarTextoRastreado(jidAlternativo, texto);
         return { sucesso: true };
       } catch (errAlt: any) {
         console.error('Falha ao enviar mensagem via Baileys em ambos os formatos:', errAlt);

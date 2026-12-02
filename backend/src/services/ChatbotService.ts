@@ -1209,17 +1209,41 @@ export class ChatbotService {
   }
 
   async registrarMensagemAtendente(telefoneOuJid: string, texto: string): Promise<void> {
+    const textoLimpo = (texto || '').trim();
+    if (!textoLimpo) return;
+
     if (!isDbConnected) {
       const conv = memoryStore.obterConversaPorTelefoneOuJid(telefoneOuJid);
       if (conv) {
-        memoryStore.registrarHistorico(conv.id, 'saida', texto);
+        const historicoConv = memoryStore.historico.filter(h => h.conversaId === conv.id && h.direcao === 'saida');
+        const ultima = historicoConv[historicoConv.length - 1];
+        if (ultima && ultima.conteudo.trim() === textoLimpo && Date.now() - new Date(ultima.data).getTime() < 15000) {
+          return; // Evita duplicação de eco do servidor
+        }
+        memoryStore.registrarHistorico(conv.id, 'saida', textoLimpo, undefined, 'funcionario');
       }
       return;
     }
+
     const tel = telefoneOuJid.split('@')[0];
-    const res = await pool.query('SELECT "Id" FROM "Conversas" WHERE "TelefoneUsuario" = $1 ORDER BY "Id" DESC LIMIT 1', [tel]);
+    const res = await pool.query(
+      'SELECT "Id" FROM "Conversas" WHERE "TelefoneUsuario" = $1 OR "JidOriginal" = $2 ORDER BY "Id" DESC LIMIT 1',
+      [tel, telefoneOuJid]
+    );
     if (res.rowCount && res.rowCount > 0) {
-      await this.registrarHistorico(res.rows[0].Id, 'saida', texto);
+      const conversaId = res.rows[0].Id;
+      // Evita duplicar se a mesma mensagem de saída foi gravada nos últimos 15 segundos
+      const dupCheck = await pool.query(
+        `SELECT "Id" FROM "HistoricoMensagens"
+         WHERE "ConversaId" = $1 AND "Direcao" = 'saida' AND TRIM("Conteudo") = $2
+           AND "DataEnvio" >= NOW() - INTERVAL '15 seconds'
+         LIMIT 1`,
+        [conversaId, textoLimpo]
+      );
+      if (dupCheck.rowCount && dupCheck.rowCount > 0) {
+        return;
+      }
+      await this.registrarHistorico(conversaId, 'saida', textoLimpo, undefined, 'funcionario');
     }
   }
 }
